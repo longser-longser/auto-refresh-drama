@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         observeFlows()
         maybeShowWhatsNew()
         checkForUpdates(manual = false)
+        flushPendingTelemetry()
     }
 
     override fun onResume() {
@@ -247,35 +248,44 @@ class MainActivity : AppCompatActivity() {
             val cfg = configStore.load()
             val profile = DeviceProfileDetector.detectLocal()
             val st = MonitorForegroundService.uiState.value
+            binding.btnUploadBugLog.isEnabled = false
+            binding.btnUploadBugLog.text = "正在上传诊断日志..."
             lifecycleScope.launch {
-                val payload = BugReportPayload.buildJson(
-                    triggerType = BugReportPayload.TRIGGER_USER_MANUAL_REPORT,
-                    appVersion = BuildConfig.VERSION_NAME,
-                    profile = profile,
-                    runMode = cfg.runMode.name,
-                    watchState = st.statusText,
-                    baselineFocus = "",
-                    lastFocus = "",
-                    lastOcrSummary = "",
-                    lastBottomOcrHint = "",
-                    lastError = "用户手动点击上报",
-                    recentLogs = RunLogger.logs.value
-                )
-                val res = telemetryClient.uploadBugReportIfAllowed(
-                    optIn = cfg.telemetryOptIn,
-                    serverBaseUrl = cfg.telemetryServerUrl,
-                    apiKey = cfg.telemetryApiKey,
-                    payload = payload,
-                    bypassThrottle = true
-                )
-                if (!res.ok) {
-                    copyToClipboard("bug_report", payload.toString(2))
+                try {
+                    val payload = BugReportPayload.buildJson(
+                        triggerType = BugReportPayload.TRIGGER_USER_MANUAL_REPORT,
+                        appVersion = BuildConfig.VERSION_NAME,
+                        profile = profile,
+                        runMode = cfg.runMode.name,
+                        watchState = st.statusText,
+                        baselineFocus = "",
+                        lastFocus = "",
+                        lastOcrSummary = "",
+                        lastBottomOcrHint = "",
+                        lastError = "用户手动点击上报",
+                        recentLogs = RunLogger.logs.value
+                    )
+                    // Manual click is explicit user consent to upload immediately.
+                    val res = telemetryClient.uploadBugReportIfAllowed(
+                        optIn = true,
+                        serverBaseUrl = cfg.telemetryServerUrl,
+                        apiKey = cfg.telemetryApiKey,
+                        payload = payload,
+                        bypassThrottle = true
+                    )
+                    RunLogger.log("TELEMETRY", "[MANUAL] ${res.message}")
+                    if (!res.ok) {
+                        copyToClipboard("bug_report", payload.toString(2))
+                    }
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (res.ok) "✅ 诊断日志已自动上传至云端数据库！" else "上传失败（${res.message}），已备份到剪贴板并将在联网后自动重试",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } finally {
+                    binding.btnUploadBugLog.isEnabled = true
+                    binding.btnUploadBugLog.text = "遇到问题？一键反馈给作者"
                 }
-                Toast.makeText(
-                    this@MainActivity,
-                    if (res.ok) "反馈已提交，感谢帮助改进！" else "已整理问题诊断信息，可直接发给作者",
-                    Toast.LENGTH_LONG
-                ).show()
             }
         }
         binding.btnResetConfig.setOnClickListener {
@@ -491,8 +501,15 @@ class MainActivity : AppCompatActivity() {
             UpdateDialog.showWhatsNew(
                 activity = this,
                 versionName = BuildConfig.VERSION_NAME,
-                notes = "1. 「静音名单、挂机保护与识别规则」卡片支持下拉折叠（默认收起）\n2. 开启悬浮胶囊优先 Shizuku 一键直授，或直达本应用权限页（不再跳系统应用总列表）\n3. 授予悬浮窗权限返回后自动弹出胶囊"
+                notes = "1. 接入 Supabase 云端诊断数据库，点击「一键反馈给作者」或开启自动匿名反馈可直接静默上传日志\n2. 断网缓存的诊断日志会在下次打开 App 时自动补传\n3. 上传成功/失败状态实时清晰提示"
             )
+        }
+    }
+
+    private fun flushPendingTelemetry() {
+        val cfg = configStore.load()
+        lifecycleScope.launch {
+            telemetryClient.flushPendingReports(cfg.telemetryServerUrl, cfg.telemetryApiKey)
         }
     }
 

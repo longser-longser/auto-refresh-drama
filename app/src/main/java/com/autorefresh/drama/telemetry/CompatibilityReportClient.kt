@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -16,8 +18,55 @@ data class UploadResult(
 )
 
 /**
- * Uploads anonymous compatibility reports and runtime bug logs strictly when user opted in.
- * Includes per-trigger 5-minute throttle and local pending cache for offline fallback.
+ * Pure Kotlin endpoint & header resolver supporting both:
+ * 1. Supabase PostgREST HTTPS API (*.supabase.co / .../rest/v1)
+ * 2. Optional self-hosted FastAPI diagnostics server (/api/v1/...)
+ */
+object TelemetryEndpointResolver {
+
+    data class ResolvedRequest(
+        val url: String,
+        val headers: Map<String, String>
+    )
+
+    fun isSupabaseUrl(baseUrl: String): Boolean {
+        val lower = baseUrl.trim().trimEnd('/').lowercase()
+        return lower.contains(".supabase.co") || lower.endsWith("/rest/v1")
+    }
+
+    fun resolve(serverBaseUrl: String, apiKey: String, isBugReport: Boolean): ResolvedRequest? {
+        val base = serverBaseUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return null
+        val key = apiKey.trim()
+        val headers = linkedMapOf("Content-Type" to "application/json; charset=UTF-8")
+
+        return if (isSupabaseUrl(base)) {
+            val root = if (base.lowercase().endsWith("/rest/v1")) {
+                base.substring(0, base.length - "/rest/v1".length).trimEnd('/')
+            } else {
+                base
+            }
+            val table = if (isBugReport) "bug_reports" else "compat_reports"
+            headers["Prefer"] = "return=minimal"
+            if (key.isNotEmpty()) {
+                headers["apikey"] = key
+                headers["Authorization"] = "Bearer $key"
+            }
+            ResolvedRequest(url = "$root/rest/v1/$table", headers = headers)
+        } else {
+            val suffix = if (isBugReport) "/api/v1/bug-reports" else "/api/v1/compat-reports"
+            val url = if (base.endsWith(suffix)) base else "$base$suffix"
+            if (key.isNotEmpty()) {
+                headers["X-API-Key"] = key
+            }
+            ResolvedRequest(url = url, headers = headers)
+        }
+    }
+}
+
+/**
+ * Uploads anonymous compatibility reports and runtime bug logs directly to cloud DB (Supabase)
+ * or self-hosted server, with per-trigger 5-minute throttle and offline retry cache.
  */
 class CompatibilityReportClient(context: Context) {
 
@@ -48,10 +97,10 @@ class CompatibilityReportClient(context: Context) {
             optIn = optIn,
             serverBaseUrl = serverBaseUrl,
             apiKey = apiKey,
-            pathSuffix = "/api/v1/compat-reports",
+            isBugReport = false,
             pendingKey = "pending_report_json",
             payload = payload,
-            okMsg = "匿名诊断报告已上传"
+            okMsg = "匿名诊断报告已自动上传至云端数据库"
         )
     }
 
@@ -75,10 +124,10 @@ class CompatibilityReportClient(context: Context) {
             optIn = optIn,
             serverBaseUrl = serverBaseUrl,
             apiKey = apiKey,
-            pathSuffix = "/api/v1/bug-reports",
+            isBugReport = true,
             pendingKey = "pending_bug_report_json",
             payload = payload,
-            okMsg = "异常日志已自动回传至开发方数据库"
+            okMsg = "诊断日志已自动上传至云端数据库"
         )
         if (res.ok) {
             lastTriggerSentAt[trigger] = now
@@ -86,11 +135,44 @@ class CompatibilityReportClient(context: Context) {
         return res
     }
 
+    /** Retries any offline-cached compatibility or bug reports once connectivity is back. */
+    suspend fun flushPendingReports(serverBaseUrl: String, apiKey: String) {
+        if (serverBaseUrl.isBlank()) return
+        val pendingCompat = prefs.getString("pending_report_json", null)
+        if (!pendingCompat.isNullOrBlank()) {
+            runCatching { JSONObject(pendingCompat) }.getOrNull()?.let { obj ->
+                postJson(
+                    optIn = true,
+                    serverBaseUrl = serverBaseUrl,
+                    apiKey = apiKey,
+                    isBugReport = false,
+                    pendingKey = "pending_report_json",
+                    payload = obj,
+                    okMsg = "已自动补传缓存的诊断报告"
+                )
+            }
+        }
+        val pendingBug = prefs.getString("pending_bug_report_json", null)
+        if (!pendingBug.isNullOrBlank()) {
+            runCatching { JSONObject(pendingBug) }.getOrNull()?.let { obj ->
+                postJson(
+                    optIn = true,
+                    serverBaseUrl = serverBaseUrl,
+                    apiKey = apiKey,
+                    isBugReport = true,
+                    pendingKey = "pending_bug_report_json",
+                    payload = obj,
+                    okMsg = "已自动补传缓存的异常日志"
+                )
+            }
+        }
+    }
+
     private suspend fun postJson(
         optIn: Boolean,
         serverBaseUrl: String,
         apiKey: String,
-        pathSuffix: String,
+        isBugReport: Boolean,
         pendingKey: String,
         payload: JSONObject,
         okMsg: String
@@ -98,21 +180,17 @@ class CompatibilityReportClient(context: Context) {
         if (!optIn) {
             return@withContext UploadResult(false, 0, "未开启匿名回传，仅保存在本地")
         }
-        val base = serverBaseUrl.trim().trimEnd('/')
-        if (base.isEmpty()) {
-            return@withContext UploadResult(false, 0, "未配置接收服务器地址，已保存在本地可一键复制")
-        }
-        val endpoint = if (base.endsWith(pathSuffix)) base else "$base$pathSuffix"
+        val resolved = TelemetryEndpointResolver.resolve(serverBaseUrl, apiKey, isBugReport)
+            ?: return@withContext UploadResult(false, 0, "未配置接收服务器地址，已保存在本地可一键复制")
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            conn = (URL(resolved.url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 10000
+                readTimeout = 10000
                 doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                if (apiKey.isNotBlank()) {
-                    setRequestProperty("X-API-Key", apiKey.trim())
+                for ((k, v) in resolved.headers) {
+                    setRequestProperty(k, v)
                 }
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -125,8 +203,13 @@ class CompatibilityReportClient(context: Context) {
                 prefs.edit().remove(pendingKey).apply()
                 UploadResult(true, code, okMsg)
             } else {
+                val errSnippet = runCatching {
+                    val stream = conn.errorStream ?: return@runCatching ""
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText().take(120) }
+                }.getOrDefault("")
                 prefs.edit().putString(pendingKey, payload.toString()).apply()
-                UploadResult(false, code, "上传失败 (HTTP $code)，已缓存待重试")
+                val detail = if (errSnippet.isNotBlank()) " $errSnippet" else ""
+                UploadResult(false, code, "上传失败 (HTTP $code)$detail，已缓存待重试")
             }
         } catch (e: Exception) {
             prefs.edit().putString(pendingKey, payload.toString()).apply()

@@ -104,6 +104,14 @@ class UpdatePolicyTest {
             ),
             urls
         )
+
+        val skipSupabase = UpdatePolicy.buildCandidateUrls(
+            telemetryServerUrl = "https://demo123.supabase.co",
+            updateManifestUrl = "",
+            giteeRepo = "",
+            githubRepo = "user/repo"
+        )
+        assertEquals(listOf("https://api.github.com/repos/user/repo/releases/latest"), skipSupabase)
     }
 
     @Test

@@ -8,6 +8,7 @@ import com.autorefresh.drama.device.ProbeCheckResult
 import com.autorefresh.drama.device.VirtualDisplayTier
 import com.autorefresh.drama.telemetry.BugReportPayload
 import com.autorefresh.drama.telemetry.CompatibilityReportPayload
+import com.autorefresh.drama.telemetry.TelemetryEndpointResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,5 +67,34 @@ class CompatibilityReportPayloadTest {
         assertFalse(raw.contains("/data/secret"))
         assertFalse(raw.contains("/sdcard/temp.png"))
         assertFalse(raw.contains("pid=1234"))
+    }
+
+    @Test
+    fun resolvesSupabaseAndCustomTelemetryEndpoints() {
+        val sbBug = TelemetryEndpointResolver.resolve(
+            serverBaseUrl = "https://demo123.supabase.co/",
+            apiKey = "sb_publishable_testkey",
+            isBugReport = true
+        )!!
+        assertEquals("https://demo123.supabase.co/rest/v1/bug_reports", sbBug.url)
+        assertEquals("sb_publishable_testkey", sbBug.headers["apikey"])
+        assertEquals("Bearer sb_publishable_testkey", sbBug.headers["Authorization"])
+        assertEquals("return=minimal", sbBug.headers["Prefer"])
+
+        val sbCompat = TelemetryEndpointResolver.resolve(
+            serverBaseUrl = "https://demo123.supabase.co/rest/v1",
+            apiKey = "sb_publishable_testkey",
+            isBugReport = false
+        )!!
+        assertEquals("https://demo123.supabase.co/rest/v1/compat_reports", sbCompat.url)
+
+        val custom = TelemetryEndpointResolver.resolve(
+            serverBaseUrl = "https://diag.example.com",
+            apiKey = "secret-key",
+            isBugReport = true
+        )!!
+        assertEquals("https://diag.example.com/api/v1/bug-reports", custom.url)
+        assertEquals("secret-key", custom.headers["X-API-Key"])
+        assertFalse(custom.headers.containsKey("Prefer"))
     }
 }

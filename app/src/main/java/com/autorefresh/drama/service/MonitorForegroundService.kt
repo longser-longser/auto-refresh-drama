@@ -334,7 +334,7 @@ class MonitorForegroundService : LifecycleService() {
                 recentLogs = RunLogger.logs.value
             )
             val res = telemetryClient.uploadBugReportIfAllowed(
-                optIn = cfg.telemetryOptIn,
+                optIn = cfg.telemetryOptIn || triggerType == BugReportPayload.TRIGGER_USER_MANUAL_REPORT,
                 serverBaseUrl = cfg.telemetryServerUrl,
                 apiKey = cfg.telemetryApiKey,
                 payload = payload,

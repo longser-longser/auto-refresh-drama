@@ -137,7 +137,9 @@ object UpdatePolicy {
     ): List<String> {
         val urls = linkedSetOf<String>()
         val srv = telemetryServerUrl.trim().trimEnd('/')
-        if (srv.isNotEmpty()) {
+        val srvLower = srv.lowercase()
+        val isSupabase = srvLower.contains(".supabase.co") || srvLower.endsWith("/rest/v1")
+        if (srv.isNotEmpty() && !isSupabase) {
             urls.add(if (srv.endsWith("/api/v1/app-version/latest")) srv else "$srv/api/v1/app-version/latest")
         }
         val manifest = updateManifestUrl.trim()

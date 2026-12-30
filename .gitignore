@@ -1,0 +1,14 @@
+.toolchain/
+local.properties
+.gradle/
+build/
+app/build/
+*.iml
+.idea/
+.DS_Store
+__pycache__/
+server/data/
+server/__pycache__/
+server/**/__pycache__/
+.pytest_cache/
+*.pyc

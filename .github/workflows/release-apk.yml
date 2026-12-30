@@ -1,0 +1,37 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Build Debug APK
+        env:
+          UPDATE_GITHUB_REPO: ${{ github.repository }}
+          UPDATE_GITEE_REPO: ${{ vars.UPDATE_GITEE_REPO }}
+          UPDATE_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL }}
+          TELEMETRY_SERVER_URL: ${{ secrets.TELEMETRY_SERVER_URL }}
+          TELEMETRY_API_KEY: ${{ secrets.TELEMETRY_API_KEY }}
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true

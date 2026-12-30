@@ -1,0 +1,16 @@
+# Android SDK path (replace with your local path)
+sdk.dir=/path/to/android-sdk
+
+# Option A (Zero-Server Free Updates — Recommended!):
+# Configure ANY one or more of the following; App fails over automatically in order.
+# Gitee (domestic direct access, e.g. owner/repo):
+# update.gitee.repo=your-name/your-repo
+# GitHub (e.g. owner/repo):
+# update.github.repo=your-name/your-repo
+# Or a direct static latest.json URL (Gitee/GitHub Raw, Cloudflare Pages, OSS, etc.):
+# update.manifest.url=https://your-host.example.com/latest.json
+
+# Option B (Optional Self-Hosted Diagnostics & Update Server):
+# End users never need to enter or see these values.
+# telemetry.server.url=https://your-diagnostics.example.com
+# telemetry.api.key=your-optional-api-key

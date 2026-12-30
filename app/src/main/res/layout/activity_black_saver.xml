@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/blackSaverRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/pure_black">
+
+    <TextView
+        android:id="@+id/tvSaverStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:alpha="0.45"
+        android:gravity="center"
+        android:lineSpacingMultiplier="1.4"
+        android:text="后台挂机中\n双击屏幕退出黑屏省电页"
+        android:textColor="#AAAAAA"
+        android:textSize="14sp" />
+</FrameLayout>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#07C160</color>
+    <color name="brand_primary_dark">#059B4C</color>
+    <color name="brand_surface">#121619</color>
+    <color name="brand_card">#1C2227</color>
+    <color name="brand_text_primary">#F2F5F7</color>
+    <color name="brand_text_secondary">#9AA5AE</color>
+    <color name="status_pass">#22C55E</color>
+    <color name="status_warn">#F59E0B</color>
+    <color name="status_fail">#EF4444</color>
+    <color name="status_idle">#64748B</color>
+    <color name="pill_bg">#D9151A1E</color>
+    <color name="pure_black">#000000</color>
+</resources>

@@ -1,0 +1,7 @@
+{
+  "version_code": 3,
+  "version_name": "1.2.0",
+  "changelog": "1. 优化广告倒计时识别稳定性\n2. 修复已知问题",
+  "download_url": "https://example.com/auto-refresh-drama-v1.2.0.apk",
+  "force_update": false
+}

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:padding="20dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="独立静音权限作用与隐私声明"
+            android:textColor="@color/brand_text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvAudioRationaleReason"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:lineSpacingMultiplier="1.35"
+            android:textColor="@color/status_warn"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:lineSpacingMultiplier="1.35"
+            android:text="【为什么申请】\n仅用于在后台挂机时，单独静音目标短剧小程序（例如「绿泡泡短剧」），确保你前台听歌、刷其他 App 或接听微信语音通话完全不受影响。\n\n【我们明确不会做的事】\n• 绝不调用麦克风、绝不录音、绝不监听通话或语音\n• 绝不读取微信聊天记录、通讯录、相册等个人隐私\n• 绝不偷偷修改你的手机全局媒体音量键\n• 停止挂机或退出应用后，所有临时设置自动恢复原状"
+            android:textColor="@color/brand_text_secondary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tvAudioBrandTip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:lineSpacingMultiplier="1.35"
+            android:textColor="@color/brand_primary"
+            android:textSize="13sp" />
+    </LinearLayout>
+</ScrollView>

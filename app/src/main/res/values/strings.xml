@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">短剧自动过广告助手</string>
+    <string name="notif_channel_name">短剧助手运行状态</string>
+    <string name="notif_action_stop">停止</string>
+    <string name="notif_action_pullback">拉回主屏</string>
+</resources>

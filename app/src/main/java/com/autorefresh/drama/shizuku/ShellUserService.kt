@@ -536,6 +536,16 @@ class ShellUserService : IShellService.Stub {
         }
     }
 
+    override fun grantOverlayPermission(pkgName: String?): String {
+        val pkg = pkgName?.trim().orEmpty()
+        if (pkg != "com.autorefresh.drama") {
+            return JSONObject().put("ok", false).put("error", "only self package allowed").toString()
+        }
+        val first = execShellJson(arrayOf("/system/bin/cmd", "appops", "set", pkg, "SYSTEM_ALERT_WINDOW", "allow"))
+        if (first.optBoolean("ok")) return first.toString()
+        return execShellJson(arrayOf("/system/bin/appops", "set", pkg, "SYSTEM_ALERT_WINDOW", "allow")).toString()
+    }
+
     // ---- Internal Helpers ----
 
     private fun destroyVirtualDisplayInternal() {

@@ -311,6 +311,11 @@ class ShizukuShellClient(private val context: Context) {
         runCatching { svc.getSystemProperty(key).orEmpty() }.getOrDefault("")
     }
 
+    suspend fun grantOverlayPermission(pkgName: String): ShellCommandResult = withContext(Dispatchers.IO) {
+        val svc = remoteService ?: return@withContext ShellCommandResult(false, -1, "", "Shizuku未连接")
+        parseShellResult(runCatching { svc.grantOverlayPermission(pkgName) }.getOrNull())
+    }
+
     private fun parseShellResult(raw: String?): ShellCommandResult {
         if (raw.isNullOrBlank()) return ShellCommandResult(false, -1, "", "empty response")
         return runCatching {

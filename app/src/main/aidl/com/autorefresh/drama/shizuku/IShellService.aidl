@@ -38,4 +38,6 @@ interface IShellService {
     String probeAudioIsolationCapability() = 16;
 
     String getSystemProperty(String key) = 17;
+
+    String grantOverlayPermission(String pkgName) = 18;
 }

@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,6 +27,7 @@ import com.autorefresh.drama.databinding.ActivityMainBinding
 import com.autorefresh.drama.device.CapabilityProber
 import com.autorefresh.drama.device.CheckStatus
 import com.autorefresh.drama.device.DeviceProfileDetector
+import com.autorefresh.drama.device.OverlayPermissionHelper
 import com.autorefresh.drama.device.RemediationItem
 import com.autorefresh.drama.device.SystemSettingsAction
 import com.autorefresh.drama.engine.AppConfigStore
@@ -39,7 +41,9 @@ import com.autorefresh.drama.telemetry.CompatibilityReportPayload
 import com.autorefresh.drama.update.UpdateCheckOutcome
 import com.autorefresh.drama.update.UpdateChecker
 import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,6 +55,17 @@ class MainActivity : AppCompatActivity() {
     private var devTapCount = 0
     private var devLastTapMs = 0L
     private var isAuditExpanded = true
+    private var isRulesExpanded = false
+    private var pendingOpenPillAfterOverlayGrant = false
+
+    private val shizukuPermResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == REQ_SHIZUKU_FOR_OVERLAY &&
+            grantResult == PackageManager.PERMISSION_GRANTED &&
+            pendingOpenPillAfterOverlayGrant
+        ) {
+            tryAutoGrantOverlayViaShizuku(showDialogOnFailure = true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +74,7 @@ class MainActivity : AppCompatActivity() {
 
         configStore = AppConfigStore(this)
         shizuku = ShizukuShellClient(this).also { it.registerListeners() }
+        Shizuku.addRequestPermissionResultListener(shizukuPermResultListener)
         telemetryClient = CompatibilityReportClient(this)
         updateChecker = UpdateChecker(this)
 
@@ -71,7 +87,16 @@ class MainActivity : AppCompatActivity() {
         checkForUpdates(manual = false)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (pendingOpenPillAfterOverlayGrant && Settings.canDrawOverlays(this)) {
+            pendingOpenPillAfterOverlayGrant = false
+            launchFloatingPill("已检测到悬浮窗权限开启，悬浮胶囊已自动弹出")
+        }
+    }
+
     override fun onDestroy() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermResultListener) }
         shizuku.unbind()
         shizuku.unregisterListeners()
         super.onDestroy()
@@ -150,6 +175,15 @@ class MainActivity : AppCompatActivity() {
                 .start()
         }
 
+        binding.rulesHeaderRow.setOnClickListener {
+            isRulesExpanded = !isRulesExpanded
+            binding.rulesBodyContainer.visibility = if (isRulesExpanded) View.VISIBLE else View.GONE
+            binding.ivRulesToggle.animate()
+                .rotation(if (isRulesExpanded) 0f else -90f)
+                .setDuration(180L)
+                .start()
+        }
+
         binding.rgMode.setOnCheckedChangeListener { _, checkedId ->
             val old = configStore.load()
             val mode = if (checkedId == R.id.rbBackground) RunMode.BACKGROUND_VIRTUAL_DISPLAY else RunMode.FOREGROUND_WATCH
@@ -157,14 +191,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnTogglePill.setOnClickListener {
-            if (!Settings.canDrawOverlays(this)) {
-                handleSettingsAction(SystemSettingsAction.OPEN_OVERLAY_SETTINGS)
-                Toast.makeText(this, "请先授予「显示在其他应用上层」权限", Toast.LENGTH_LONG).show()
-                return@setOnClickListener
+            if (Settings.canDrawOverlays(this)) {
+                launchFloatingPill()
+            } else {
+                tryAutoGrantOverlayViaShizuku(showDialogOnFailure = true)
             }
-            saveConfigFromUi()
-            MonitorForegroundService.sendCommand(this, MonitorForegroundService.ACTION_SHOW_PILL)
-            Toast.makeText(this, "悬浮胶囊已开启，切到微信打开短剧点按胶囊即可启动", Toast.LENGTH_LONG).show()
         }
 
         binding.btnBlackSaver.setOnClickListener {
@@ -380,7 +411,7 @@ class MainActivity : AppCompatActivity() {
             SystemSettingsAction.OPEN_SOUND_SETTINGS ->
                 startActivitySafe(Intent(Settings.ACTION_SOUND_SETTINGS))
             SystemSettingsAction.OPEN_OVERLAY_SETTINGS ->
-                startActivitySafe(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                OverlayPermissionHelper.openDirectOverlaySettings(this, DeviceProfileDetector.detectLocal().romType)
             SystemSettingsAction.OPEN_BATTERY_OPTIMIZATION ->
                 startActivitySafe(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             SystemSettingsAction.OPEN_APP_DETAILS ->
@@ -460,7 +491,7 @@ class MainActivity : AppCompatActivity() {
             UpdateDialog.showWhatsNew(
                 activity = this,
                 versionName = BuildConfig.VERSION_NAME,
-                notes = "1. 修复广告倒计时归零不上滑问题\n2. 移除繁琐的服务器配置输入框，更适合普通用户\n3. 新增应用内新版本提醒与「检查更新」入口"
+                notes = "1. 「静音名单、挂机保护与识别规则」卡片支持下拉折叠（默认收起）\n2. 开启悬浮胶囊优先 Shizuku 一键直授，或直达本应用权限页（不再跳系统应用总列表）\n3. 授予悬浮窗权限返回后自动弹出胶囊"
             )
         }
     }
@@ -500,6 +531,67 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun launchFloatingPill(
+        toastMsg: String = "悬浮胶囊已开启，切到微信打开短剧点按胶囊即可启动"
+    ) {
+        saveConfigFromUi()
+        MonitorForegroundService.sendCommand(this, MonitorForegroundService.ACTION_SHOW_PILL)
+        Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show()
+    }
+
+    private fun tryAutoGrantOverlayViaShizuku(showDialogOnFailure: Boolean) {
+        lifecycleScope.launch {
+            if (shizuku.isShizukuRunning() && shizuku.hasShizukuPermission()) {
+                if (shizuku.ensureConnected(3000L)) {
+                    shizuku.grantOverlayPermission(packageName)
+                    delay(150L)
+                    if (Settings.canDrawOverlays(this@MainActivity)) {
+                        pendingOpenPillAfterOverlayGrant = false
+                        launchFloatingPill("已通过 Shizuku 自动授予悬浮窗权限，悬浮胶囊已开启")
+                        return@launch
+                    }
+                }
+            }
+            if (showDialogOnFailure) {
+                showOverlayPermissionDialog()
+            }
+        }
+    }
+
+    private fun showOverlayPermissionDialog() {
+        val profile = DeviceProfileDetector.detectLocal()
+        val running = shizuku.isShizukuRunning()
+        val hasPerm = shizuku.hasShizukuPermission()
+        val message = OverlayPermissionHelper.buildGuidanceMessage(
+            romType = profile.romType,
+            shizukuRunning = running,
+            hasShizukuPermission = hasPerm
+        )
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("需要开启悬浮窗权限")
+            .setMessage(message)
+            .setPositiveButton("直达本应用权限页") { _, _ ->
+                pendingOpenPillAfterOverlayGrant = true
+                OverlayPermissionHelper.openDirectOverlaySettings(this, profile.romType)
+            }
+            .setNegativeButton("稍后再说", null)
+
+        if (running && !hasPerm) {
+            builder.setNeutralButton("授权 Shizuku (一键免找)") { _, _ ->
+                pendingOpenPillAfterOverlayGrant = true
+                shizuku.requestPermission(REQ_SHIZUKU_FOR_OVERLAY)
+            }
+        } else {
+            builder.setNeutralButton("打开系统总列表") { _, _ ->
+                pendingOpenPillAfterOverlayGrant = true
+                startActivitySafe(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                Toast.makeText(this, "可在列表顶部搜索「短剧」快速找到本应用", Toast.LENGTH_LONG).show()
+            }
+        }
+        builder.show()
+    }
+
     private fun startActivitySafe(intent: Intent) {
         runCatching { startActivity(intent) }.onFailure {
             runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
@@ -523,5 +615,9 @@ class MainActivity : AppCompatActivity() {
                 binding.tvLogConsole.text = if (list.isEmpty()) "暂无日志" else list.takeLast(80).joinToString("\n")
             }
         }
+    }
+
+    companion object {
+        private const val REQ_SHIZUKU_FOR_OVERLAY = 1002
     }
 }

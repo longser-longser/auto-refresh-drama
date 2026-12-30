@@ -19,7 +19,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 34
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Build Debug APK
         env:
@@ -28,7 +32,7 @@ jobs:
           UPDATE_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL }}
           TELEMETRY_SERVER_URL: ${{ secrets.TELEMETRY_SERVER_URL }}
           TELEMETRY_API_KEY: ${{ secrets.TELEMETRY_API_KEY }}
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

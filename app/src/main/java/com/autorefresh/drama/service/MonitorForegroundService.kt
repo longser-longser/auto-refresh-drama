@@ -27,11 +27,17 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import com.autorefresh.drama.R
+import com.autorefresh.drama.accessibility.AccessibilityHelper
+import com.autorefresh.drama.accessibility.DramaAccessibilityService
+import com.autorefresh.drama.accessibility.SwipeDispatchResult
 import com.autorefresh.drama.device.DeviceProfileDetector
 import com.autorefresh.drama.device.MiniProgramMatcher
+import com.autorefresh.drama.engine.ActiveEngine
 import com.autorefresh.drama.engine.AppConfigStore
 import com.autorefresh.drama.engine.ConfigSnapshot
 import com.autorefresh.drama.engine.DramaWatchStateMachine
+import com.autorefresh.drama.engine.EngineResolver
+import com.autorefresh.drama.engine.EngineSelectionResult
 import com.autorefresh.drama.engine.MachineAction
 import com.autorefresh.drama.engine.MachineInput
 import com.autorefresh.drama.engine.RunLogger
@@ -66,7 +72,13 @@ data class ServiceUiState(
     val currentEpisode: Int? = null,
     val backgroundDisplayId: Int = Display.INVALID_DISPLAY,
     val mutedMiniProgramLabel: String = "",
-    val mutedPid: Int = -1
+    val mutedPid: Int = -1,
+    val baselineFocus: String = "",
+    val lastFocus: String = "",
+    val lastOcrSummary: String = "",
+    val lastBottomOcrHint: String = "",
+    val lastError: String = "",
+    val activeEngineLabel: String = ""
 )
 
 class MonitorForegroundService : LifecycleService() {
@@ -117,6 +129,7 @@ class MonitorForegroundService : LifecycleService() {
     private var mutedLabel: String = ""
     private var audioRationaleShownThisSession = false
     private var isBackgroundModeActive = false
+    private var activeEngine: ActiveEngine = ActiveEngine.ACCESSIBILITY
 
     override fun onCreate() {
         super.onCreate()
@@ -178,33 +191,79 @@ class MonitorForegroundService : LifecycleService() {
         audioRationaleShownThisSession = false
 
         scope.launch {
-            if (!shizuku.isShizukuRunning() || !shizuku.hasShizukuPermission()) {
-                alertUser("Shizuku 未运行或未授权，请先在主界面体检并授权")
-                pill.updateStatus("Shizuku未授权", R.color.status_fail)
-                return@launch
-            }
-            if (!shizuku.ensureConnected(5000L)) {
-                alertUser("Shizuku 服务连接失败")
-                pill.updateStatus("连接失败", R.color.status_fail)
-                return@launch
+            val selection = EngineResolver.resolve(
+                runMode = cfg.runMode,
+                accessibilityConnected = DramaAccessibilityService.isConnected(),
+                accessibilityCanScreenshot = AccessibilityHelper.supportsNativeScreenshot(),
+                shizukuReady = shizuku.isShizukuRunning() && shizuku.hasShizukuPermission()
+            )
+            val chosen = when (selection) {
+                is EngineSelectionResult.Unavailable -> {
+                    alertUser(selection.userMessage)
+                    pill.updateStatus(
+                        if (selection.needAccessibility) "请开无障碍" else "需Shizuku",
+                        R.color.status_fail
+                    )
+                    if (selection.needAccessibility) {
+                        showAccessibilityGuideOverlay(selection.userMessage)
+                    }
+                    return@launch
+                }
+                is EngineSelectionResult.Ready -> selection.engine
             }
 
+            activeEngine = chosen
             acquireWakeLock()
             prevLuma = null
-            val rawFocus = shizuku.queryFocusComponent()
-            // NEVER lock our own app/floating dialog as baselineFocus!
-            baselineFocus = if (rawFocus.isBlank() || rawFocus.startsWith(packageName)) "" else rawFocus
-            lastFocusSeen = rawFocus
             lastOcrSummary = ""
             lastBottomOcrHint = ""
             lastErrorMsg = ""
-            isBackgroundModeActive = cfg.runMode == RunMode.BACKGROUND_VIRTUAL_DISPLAY
             activeDisplayId = Display.DEFAULT_DISPLAY
             hostedTaskId = -1
 
             val dm = resources.displayMetrics
             var targetWidth = dm.widthPixels
             var targetHeight = dm.heightPixels
+
+            if (chosen == ActiveEngine.ACCESSIBILITY) {
+                isBackgroundModeActive = false
+                val rawFocus = DramaAccessibilityService.getInstance()?.queryCurrentFocus().orEmpty()
+                baselineFocus = if (rawFocus.isBlank() || rawFocus.startsWith(packageName)) "" else rawFocus
+                lastFocusSeen = rawFocus
+
+                val sm = DramaWatchStateMachine(
+                    normalPollMs = cfg.normalPollMs.coerceAtLeast(1100L),
+                    countdownPollMs = cfg.countdownPollMs.coerceAtLeast(1050L),
+                    stuckTimeoutMs = cfg.stuckTimeoutSec * 1000L,
+                    maxSwipeRetries = cfg.maxSwipeRetries,
+                    maxBackRetries = cfg.maxBackRetries,
+                    autoStopMs = if (cfg.autoStopMinutes > 0) cfg.autoStopMinutes * 60_000L else 0L,
+                    lowBatteryStopPercent = cfg.lowBatteryStopPercent
+                )
+                sm.start(System.currentTimeMillis())
+                machine = sm
+                RunLogger.log("ENGINE", "已启动 [无障碍免Shizuku · 前台看剧] baseline=$baselineFocus")
+                updateNotification("免Shizuku看剧中")
+                pill.updateStatus("看剧中", R.color.status_pass)
+
+                loopJob = scope.launch {
+                    runMonitorLoop(cfg, sm, targetWidth, targetHeight)
+                }
+                return@launch
+            }
+
+            if (!shizuku.ensureConnected(5000L)) {
+                alertUser("Shizuku 服务连接失败")
+                pill.updateStatus("连接失败", R.color.status_fail)
+                releaseWakeLock()
+                return@launch
+            }
+
+            val rawFocus = shizuku.queryFocusComponent()
+            // NEVER lock our own app/floating dialog as baselineFocus!
+            baselineFocus = if (rawFocus.isBlank() || rawFocus.startsWith(packageName)) "" else rawFocus
+            lastFocusSeen = rawFocus
+            isBackgroundModeActive = cfg.runMode == RunMode.BACKGROUND_VIRTUAL_DISPLAY
 
             val tasks = shizuku.listMiniProgramTasks()
             val matchedTarget = MiniProgramMatcher.matchTargetMiniProgram(tasks, cfg.muteTargets)
@@ -324,7 +383,7 @@ class MonitorForegroundService : LifecycleService() {
                 triggerType = triggerType,
                 appVersion = com.autorefresh.drama.BuildConfig.VERSION_NAME,
                 profile = profile,
-                runMode = cfg.runMode.name,
+                runMode = "${cfg.runMode.name}[${activeEngine.tag}]",
                 watchState = machine?.state?.name ?: WatchState.IDLE.name,
                 baselineFocus = baselineFocus,
                 lastFocus = lastFocusSeen,
@@ -384,102 +443,10 @@ class MonitorForegroundService : LifecycleService() {
         var consecutiveCaptureFails = 0
 
         while (scope.isActive && sm.state != WatchState.IDLE && sm.state != WatchState.PAUSED_ALERT) {
-            val pngBytes = if (isBackgroundModeActive && activeDisplayId > Display.DEFAULT_DISPLAY) {
-                shizuku.captureVirtualDisplayPng()
-            } else {
-                shizuku.captureMainScreenPng()
-            }
-
-            if (pngBytes == null) {
-                consecutiveCaptureFails++
-                lastErrorMsg = "取帧失败 (连续第${consecutiveCaptureFails}次)"
-                RunLogger.log("CAPTURE", "$lastErrorMsg，等待重试")
-                if (consecutiveCaptureFails == 5) {
-                    reportBugAsync(BugReportPayload.TRIGGER_CAPTURE_FAILED, lastErrorMsg)
-                }
-                delay(1200L)
-                continue
-            }
-            consecutiveCaptureFails = 0
-
-            // Always use real PNG pixel dimensions for swipe coordinates (avoids Xiaomi nav-bar height mismatch)
-            val (realW, realH) = FrameRegionExtractor.decodeBounds(pngBytes)
-            val swipeW = if (realW > 0) realW else targetW
-            val swipeH = if (realH > 0) realH else targetH
-
-            val excl = if (!isBackgroundModeActive) pill.getScreenRect() else null
-            val bottomBmp = FrameRegionExtractor.decodeRegion(
-                pngBytes = pngBytes,
-                topRatio = FrameRegionExtractor.BOTTOM_ROI_TOP_RATIO,
-                heightRatio = FrameRegionExtractor.BOTTOM_ROI_HEIGHT_RATIO,
-                sampleSize = 1,
-                exclusionRectScreen = excl,
-                screenWidth = dm.widthPixels,
-                screenHeight = dm.heightPixels
-            )
-            val videoBmp = FrameRegionExtractor.decodeRegion(
-                pngBytes = pngBytes,
-                topRatio = FrameRegionExtractor.VIDEO_THUMB_TOP_RATIO,
-                heightRatio = FrameRegionExtractor.VIDEO_THUMB_HEIGHT_RATIO,
-                sampleSize = 8,
-                exclusionRectScreen = excl,
-                screenWidth = dm.widthPixels,
-                screenHeight = dm.heightPixels
-            )
-
-            var frameStatic = false
-            if (videoBmp != null) {
-                val curr = FrameRegionExtractor.extractLumaArray(videoBmp)
-                val prev = prevLuma
-                if (prev != null && prev.size == curr.size) {
-                    val mad = FrameDiffDetector.computeMad(prev, curr)
-                    frameStatic = FrameDiffDetector.isFrameStatic(mad)
-                }
-                prevLuma = curr
-                videoBmp.recycle()
-            }
-
-            val bottomLuma = bottomBmp?.let { FrameRegionExtractor.computeBottomBarLuma(it) } ?: 255f
-            val bottomLines = if (bottomBmp != null) {
-                try {
-                    ocrEngine.recognizeLines(
-                        bottomBmp,
-                        FrameRegionExtractor.BOTTOM_ROI_TOP_RATIO,
-                        FrameRegionExtractor.BOTTOM_ROI_HEIGHT_RATIO
-                    )
-                } finally {
-                    bottomBmp.recycle()
-                }
-            } else {
-                emptyList()
-            }
-
-            var terminalFound = false
-            if (needFullScreenOcrNext) {
-                needFullScreenOcrNext = false
-                val fullBmp = FrameRegionExtractor.decodeFullBitmap(pngBytes, sampleSize = 2)
-                if (fullBmp != null) {
-                    try {
-                        val fullLines = ocrEngine.recognizeLines(fullBmp, 0f, 1f)
-                        terminalFound = com.autorefresh.drama.vision.AdTextParser.parseTerminalPopup(fullLines, parserConfig)
-                    } finally {
-                        fullBmp.recycle()
-                    }
-                }
-            }
-
-            val obs = com.autorefresh.drama.vision.AdTextParser.parseBottomRoi(bottomLines, bottomLuma, parserConfig)
-            val nowLoopMs = System.currentTimeMillis()
-            lastOcrSummary = obs.matchedSummary
-            lastBottomOcrHint = obs.rawBottomTexts.joinToString(" | ")
-            if (obs.matchedSummary.isNotBlank()) {
-                RunLogger.log("OCR", "${obs.matchedSummary} (luma=${bottomLuma.toInt()}, ${swipeW}x${swipeH})")
-            } else if (nowLoopMs - lastIdleOcrLogMs >= 3000L) {
-                lastIdleOcrLogMs = nowLoopMs
-                RunLogger.log("OCR", "无规则命中 (luma=${bottomLuma.toInt()}) 底部=${lastBottomOcrHint.take(120)}")
-            }
-
-            val currentFocus = if (!isBackgroundModeActive) {
+            // Query focus BEFORE screenshot/OCR in foreground mode so we never OCR our own app.
+            val currentFocus = if (activeEngine == ActiveEngine.ACCESSIBILITY) {
+                DramaAccessibilityService.getInstance()?.queryCurrentFocus().orEmpty()
+            } else if (!isBackgroundModeActive) {
                 shizuku.queryFocusComponent()
             } else if (activeDisplayId > Display.DEFAULT_DISPLAY) {
                 shizuku.listMiniProgramTasks().firstOrNull { it.displayId == activeDisplayId }?.component.orEmpty()
@@ -493,6 +460,215 @@ class MonitorForegroundService : LifecycleService() {
             ) {
                 baselineFocus = currentFocus
                 RunLogger.log("ENGINE", "已自动锁定目标小程序焦点: $baselineFocus")
+            }
+
+            val inOwnApp = !isBackgroundModeActive &&
+                currentFocus.isNotBlank() &&
+                currentFocus.startsWith(packageName)
+            val standingByAway = !isBackgroundModeActive &&
+                sm.state == WatchState.STANDBY_OUT_OF_APP &&
+                baselineFocus.isNotBlank() &&
+                currentFocus.isNotBlank() &&
+                !currentFocus.equals(baselineFocus, ignoreCase = true)
+
+            val nowLoopMs: Long
+            val obs: com.autorefresh.drama.vision.FrameObservation
+            var frameStatic = false
+            var terminalFound = false
+            var swipeW = targetW
+            var swipeH = targetH
+
+            if (inOwnApp || standingByAway) {
+                nowLoopMs = System.currentTimeMillis()
+                obs = com.autorefresh.drama.vision.FrameObservation()
+            } else if (activeEngine == ActiveEngine.ACCESSIBILITY) {
+                val a11y = DramaAccessibilityService.getInstance()
+                if (a11y == null) {
+                    lastErrorMsg = "无障碍服务已断开"
+                    alertUser("无障碍服务已断开，请重新开启后继续")
+                    stopMonitoring(pullBack = false)
+                    break
+                }
+                val screenBmp = a11y.captureScreenBitmap()
+                if (screenBmp == null) {
+                    consecutiveCaptureFails++
+                    lastErrorMsg = "无障碍取帧失败 (连续第${consecutiveCaptureFails}次)"
+                    RunLogger.log("CAPTURE", "$lastErrorMsg，等待重试")
+                    if (consecutiveCaptureFails == 5) {
+                        reportBugAsync(BugReportPayload.TRIGGER_CAPTURE_FAILED, lastErrorMsg)
+                    }
+                    delay(1200L)
+                    continue
+                }
+                consecutiveCaptureFails = 0
+
+                val bottomLuma: Float
+                val bottomLines: List<com.autorefresh.drama.vision.OcrLine>
+                try {
+                    swipeW = screenBmp.width
+                    swipeH = screenBmp.height
+                    val excl = pill.getScreenRect()
+                    val bottomBmp = FrameRegionExtractor.cropRegionFromBitmap(
+                        source = screenBmp,
+                        topRatio = FrameRegionExtractor.BOTTOM_ROI_TOP_RATIO,
+                        heightRatio = FrameRegionExtractor.BOTTOM_ROI_HEIGHT_RATIO,
+                        sampleSize = 1,
+                        exclusionRectScreen = excl,
+                        screenWidth = swipeW,
+                        screenHeight = swipeH
+                    )
+                    val videoBmp = FrameRegionExtractor.cropRegionFromBitmap(
+                        source = screenBmp,
+                        topRatio = FrameRegionExtractor.VIDEO_THUMB_TOP_RATIO,
+                        heightRatio = FrameRegionExtractor.VIDEO_THUMB_HEIGHT_RATIO,
+                        sampleSize = 8,
+                        exclusionRectScreen = excl,
+                        screenWidth = swipeW,
+                        screenHeight = swipeH
+                    )
+                    if (videoBmp != null) {
+                        val curr = FrameRegionExtractor.extractLumaArray(videoBmp)
+                        val prev = prevLuma
+                        if (prev != null && prev.size == curr.size) {
+                            val mad = FrameDiffDetector.computeMad(prev, curr)
+                            frameStatic = FrameDiffDetector.isFrameStatic(mad)
+                        }
+                        prevLuma = curr
+                        videoBmp.recycle()
+                    }
+                    bottomLuma = bottomBmp?.let { FrameRegionExtractor.computeBottomBarLuma(it) } ?: 255f
+                    bottomLines = if (bottomBmp != null) {
+                        try {
+                            ocrEngine.recognizeLines(
+                                bottomBmp,
+                                FrameRegionExtractor.BOTTOM_ROI_TOP_RATIO,
+                                FrameRegionExtractor.BOTTOM_ROI_HEIGHT_RATIO
+                            )
+                        } finally {
+                            bottomBmp.recycle()
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    if (needFullScreenOcrNext) {
+                        needFullScreenOcrNext = false
+                        val fullBmp = FrameRegionExtractor.scaleDownBitmap(screenBmp, sampleSize = 2)
+                        if (fullBmp != null) {
+                            try {
+                                val fullLines = ocrEngine.recognizeLines(fullBmp, 0f, 1f)
+                                terminalFound = com.autorefresh.drama.vision.AdTextParser.parseTerminalPopup(fullLines, parserConfig)
+                            } finally {
+                                fullBmp.recycle()
+                            }
+                        }
+                    }
+                } finally {
+                    screenBmp.recycle()
+                }
+
+                obs = com.autorefresh.drama.vision.AdTextParser.parseBottomRoi(bottomLines, bottomLuma, parserConfig)
+                nowLoopMs = System.currentTimeMillis()
+                lastOcrSummary = obs.matchedSummary
+                lastBottomOcrHint = obs.rawBottomTexts.joinToString(" | ")
+                if (obs.matchedSummary.isNotBlank()) {
+                    RunLogger.log("OCR", "${obs.matchedSummary} (a11y, luma=${bottomLuma.toInt()}, ${swipeW}x${swipeH})")
+                } else if (nowLoopMs - lastIdleOcrLogMs >= 3000L) {
+                    lastIdleOcrLogMs = nowLoopMs
+                    RunLogger.log("OCR", "无规则命中 (a11y, luma=${bottomLuma.toInt()}) 底部=${lastBottomOcrHint.take(120)}")
+                }
+            } else {
+                val pngBytes = if (isBackgroundModeActive && activeDisplayId > Display.DEFAULT_DISPLAY) {
+                    shizuku.captureVirtualDisplayPng()
+                } else {
+                    shizuku.captureMainScreenPng()
+                }
+
+                if (pngBytes == null) {
+                    consecutiveCaptureFails++
+                    lastErrorMsg = "取帧失败 (连续第${consecutiveCaptureFails}次)"
+                    RunLogger.log("CAPTURE", "$lastErrorMsg，等待重试")
+                    if (consecutiveCaptureFails == 5) {
+                        reportBugAsync(BugReportPayload.TRIGGER_CAPTURE_FAILED, lastErrorMsg)
+                    }
+                    delay(1200L)
+                    continue
+                }
+                consecutiveCaptureFails = 0
+
+                // Always use real PNG pixel dimensions for swipe coordinates (avoids Xiaomi nav-bar height mismatch)
+                val (realW, realH) = FrameRegionExtractor.decodeBounds(pngBytes)
+                swipeW = if (realW > 0) realW else targetW
+                swipeH = if (realH > 0) realH else targetH
+
+                val excl = if (!isBackgroundModeActive) pill.getScreenRect() else null
+                val bottomBmp = FrameRegionExtractor.decodeRegion(
+                    pngBytes = pngBytes,
+                    topRatio = FrameRegionExtractor.BOTTOM_ROI_TOP_RATIO,
+                    heightRatio = FrameRegionExtractor.BOTTOM_ROI_HEIGHT_RATIO,
+                    sampleSize = 1,
+                    exclusionRectScreen = excl,
+                    screenWidth = dm.widthPixels,
+                    screenHeight = dm.heightPixels
+                )
+                val videoBmp = FrameRegionExtractor.decodeRegion(
+                    pngBytes = pngBytes,
+                    topRatio = FrameRegionExtractor.VIDEO_THUMB_TOP_RATIO,
+                    heightRatio = FrameRegionExtractor.VIDEO_THUMB_HEIGHT_RATIO,
+                    sampleSize = 8,
+                    exclusionRectScreen = excl,
+                    screenWidth = dm.widthPixels,
+                    screenHeight = dm.heightPixels
+                )
+
+                if (videoBmp != null) {
+                    val curr = FrameRegionExtractor.extractLumaArray(videoBmp)
+                    val prev = prevLuma
+                    if (prev != null && prev.size == curr.size) {
+                        val mad = FrameDiffDetector.computeMad(prev, curr)
+                        frameStatic = FrameDiffDetector.isFrameStatic(mad)
+                    }
+                    prevLuma = curr
+                    videoBmp.recycle()
+                }
+
+                val bottomLuma = bottomBmp?.let { FrameRegionExtractor.computeBottomBarLuma(it) } ?: 255f
+                val bottomLines = if (bottomBmp != null) {
+                    try {
+                        ocrEngine.recognizeLines(
+                            bottomBmp,
+                            FrameRegionExtractor.BOTTOM_ROI_TOP_RATIO,
+                            FrameRegionExtractor.BOTTOM_ROI_HEIGHT_RATIO
+                        )
+                    } finally {
+                        bottomBmp.recycle()
+                    }
+                } else {
+                    emptyList()
+                }
+
+                if (needFullScreenOcrNext) {
+                    needFullScreenOcrNext = false
+                    val fullBmp = FrameRegionExtractor.decodeFullBitmap(pngBytes, sampleSize = 2)
+                    if (fullBmp != null) {
+                        try {
+                            val fullLines = ocrEngine.recognizeLines(fullBmp, 0f, 1f)
+                            terminalFound = com.autorefresh.drama.vision.AdTextParser.parseTerminalPopup(fullLines, parserConfig)
+                        } finally {
+                            fullBmp.recycle()
+                        }
+                    }
+                }
+
+                obs = com.autorefresh.drama.vision.AdTextParser.parseBottomRoi(bottomLines, bottomLuma, parserConfig)
+                nowLoopMs = System.currentTimeMillis()
+                lastOcrSummary = obs.matchedSummary
+                lastBottomOcrHint = obs.rawBottomTexts.joinToString(" | ")
+                if (obs.matchedSummary.isNotBlank()) {
+                    RunLogger.log("OCR", "${obs.matchedSummary} (luma=${bottomLuma.toInt()}, ${swipeW}x${swipeH})")
+                } else if (nowLoopMs - lastIdleOcrLogMs >= 3000L) {
+                    lastIdleOcrLogMs = nowLoopMs
+                    RunLogger.log("OCR", "无规则命中 (luma=${bottomLuma.toInt()}) 底部=${lastBottomOcrHint.take(120)}")
+                }
             }
 
             val action = sm.onTick(
@@ -526,25 +702,49 @@ class MonitorForegroundService : LifecycleService() {
                 currentEpisode = snap.currentEpisode,
                 backgroundDisplayId = if (isBackgroundModeActive) activeDisplayId else Display.INVALID_DISPLAY,
                 mutedMiniProgramLabel = mutedLabel,
-                mutedPid = mutedPid
+                mutedPid = mutedPid,
+                baselineFocus = baselineFocus,
+                lastFocus = lastFocusSeen,
+                lastOcrSummary = lastOcrSummary,
+                lastBottomOcrHint = lastBottomOcrHint,
+                lastError = lastErrorMsg,
+                activeEngineLabel = activeEngine.displayName
             )
 
             val nextDelay = when (action) {
                 is MachineAction.None -> action.nextPollMs
                 is MachineAction.SwipeUp -> {
                     val traj = SwipePlanner.planSwipe(swipeW, swipeH, action.retryAttempt)
-                    RunLogger.log("ACTION", "上滑(d=$activeDisplayId, ${swipeW}x${swipeH}): (${traj.x1},${traj.y1})→(${traj.x2},${traj.y2}) ${traj.durationMs}ms | ${action.reason}")
-                    val r = shizuku.swipe(activeDisplayId, traj.x1, traj.y1, traj.x2, traj.y2, traj.durationMs)
-                    if (!r.ok) {
-                        lastErrorMsg = "exit=${r.exitCode} ${r.stderr.ifBlank { r.stdout }}"
-                        RunLogger.log("ERROR", "上滑失败: $lastErrorMsg")
-                        reportBugAsync(BugReportPayload.TRIGGER_SWIPE_FAILED, lastErrorMsg)
+                    if (activeEngine == ActiveEngine.ACCESSIBILITY) {
+                        val res = DramaAccessibilityService.getInstance()
+                            ?.dispatchSwipe(traj.x1, traj.y1, traj.x2, traj.y2, traj.durationMs)
+                            ?: SwipeDispatchResult(false, "a11y_service_null")
+                        RunLogger.log("ACTION", "上滑(a11y, #${action.retryAttempt}, ${swipeW}x${swipeH}): (${traj.x1},${traj.y1})→(${traj.x2},${traj.y2}) ${traj.durationMs}ms | ${res.detail} | ${action.reason}")
+                        if (!res.ok) {
+                            lastErrorMsg = res.detail
+                            RunLogger.log("ERROR", "无障碍上滑失败: $lastErrorMsg")
+                            reportBugAsync(BugReportPayload.TRIGGER_SWIPE_FAILED, lastErrorMsg)
+                        }
+                    } else {
+                        val r = shizuku.swipe(activeDisplayId, traj.x1, traj.y1, traj.x2, traj.y2, traj.durationMs)
+                        val methodInfo = r.stdout.ifBlank { "exit=${r.exitCode}" }
+                        RunLogger.log("ACTION", "上滑(d=$activeDisplayId, #${action.retryAttempt}, ${swipeW}x${swipeH}): (${traj.x1},${traj.y1})→(${traj.x2},${traj.y2}) ${traj.durationMs}ms | $methodInfo | ${action.reason}")
+                        if (!r.ok) {
+                            lastErrorMsg = "exit=${r.exitCode} ${r.stderr.ifBlank { r.stdout }}"
+                            RunLogger.log("ERROR", "上滑失败: $lastErrorMsg")
+                            reportBugAsync(BugReportPayload.TRIGGER_SWIPE_FAILED, lastErrorMsg)
+                        }
                     }
                     action.nextPollMs
                 }
                 is MachineAction.PressBack -> {
-                    RunLogger.log("ACTION", "返回恢复(d=$activeDisplayId, 第${action.attempt}次): ${action.reason}")
-                    shizuku.pressBack(activeDisplayId)
+                    if (activeEngine == ActiveEngine.ACCESSIBILITY) {
+                        RunLogger.log("ACTION", "返回恢复(a11y, 第${action.attempt}次): ${action.reason}")
+                        DramaAccessibilityService.getInstance()?.pressBack()
+                    } else {
+                        RunLogger.log("ACTION", "返回恢复(d=$activeDisplayId, 第${action.attempt}次): ${action.reason}")
+                        shizuku.pressBack(activeDisplayId)
+                    }
                     action.nextPollMs
                 }
                 is MachineAction.RequestFullScreenOcr -> {
@@ -583,7 +783,7 @@ class MonitorForegroundService : LifecycleService() {
         val shouldTearDownVd = pullBack && (isBackgroundModeActive || activeDisplayId > Display.DEFAULT_DISPLAY)
         val tid = hostedTaskId
 
-        if (pidToRestore > 0 || shouldTearDownVd || isBackgroundModeActive) {
+        if (pidToRestore > 0 || shouldTearDownVd || (activeEngine == ActiveEngine.SHIZUKU && isBackgroundModeActive)) {
             scope.launch {
                 if (pidToRestore > 0) {
                     shizuku.setTargetPidMuted(pidToRestore, muted = false, strongGuard = false)
@@ -663,7 +863,7 @@ class MonitorForegroundService : LifecycleService() {
     private fun bindCurrentMiniProgramToMuteList() {
         scope.launch {
             if (!shizuku.ensureConnected(4000L)) {
-                mainHandler.post { Toast.makeText(this@MonitorForegroundService, "Shizuku 未连接", Toast.LENGTH_SHORT).show() }
+                mainHandler.post { Toast.makeText(this@MonitorForegroundService, "单小程序独立静音需 Shizuku 后台模式", Toast.LENGTH_SHORT).show() }
                 return@launch
             }
             val tasks = shizuku.listMiniProgramTasks()
@@ -682,20 +882,41 @@ class MonitorForegroundService : LifecycleService() {
 
     private fun runOneShotOcrDiagnostic() {
         scope.launch {
-            if (!shizuku.ensureConnected(4000L)) {
-                RunLogger.log("DIAG", "Shizuku 未连接")
-                return@launch
-            }
-            val bytes = if (isBackgroundModeActive && activeDisplayId > Display.DEFAULT_DISPLAY) {
-                shizuku.captureVirtualDisplayPng()
+            val useA11y = !isBackgroundModeActive &&
+                DramaAccessibilityService.isConnected() &&
+                AccessibilityHelper.supportsNativeScreenshot()
+            val bmp: android.graphics.Bitmap?
+            val srcTag: String
+            if (useA11y) {
+                srcTag = "a11y"
+                val screenBmp = DramaAccessibilityService.getInstance()?.captureScreenBitmap()
+                if (screenBmp == null) {
+                    RunLogger.log("DIAG", "无障碍截图失败")
+                    return@launch
+                }
+                bmp = try {
+                    FrameRegionExtractor.cropRegionFromBitmap(screenBmp, 0.72f, 0.28f, 1)
+                } finally {
+                    screenBmp.recycle()
+                }
             } else {
-                shizuku.captureMainScreenPng()
+                srcTag = "shizuku"
+                if (!shizuku.ensureConnected(4000L)) {
+                    RunLogger.log("DIAG", "请先开启免 Shizuku 无障碍服务或连接 Shizuku")
+                    return@launch
+                }
+                val bytes = if (isBackgroundModeActive && activeDisplayId > Display.DEFAULT_DISPLAY) {
+                    shizuku.captureVirtualDisplayPng()
+                } else {
+                    shizuku.captureMainScreenPng()
+                }
+                if (bytes == null) {
+                    RunLogger.log("DIAG", "截图失败")
+                    return@launch
+                }
+                bmp = FrameRegionExtractor.decodeRegion(bytes, 0.72f, 0.28f, 1)
             }
-            if (bytes == null) {
-                RunLogger.log("DIAG", "截图失败")
-                return@launch
-            }
-            val bmp = FrameRegionExtractor.decodeRegion(bytes, 0.72f, 0.28f, 1) ?: return@launch
+            if (bmp == null) return@launch
             val luma = FrameRegionExtractor.computeBottomBarLuma(bmp)
             val lines = try {
                 ocrEngine.recognizeLines(bmp, 0.72f, 0.28f)
@@ -703,8 +924,44 @@ class MonitorForegroundService : LifecycleService() {
                 bmp.recycle()
             }
             val obs = com.autorefresh.drama.vision.AdTextParser.parseBottomRoi(lines, luma, configStore.load().toParserConfig())
-            RunLogger.log("DIAG", "底部亮度=${luma.toInt()} | 命中=${obs.matchedSummary} | 原文=${lines.joinToString(" / ") { "${it.text}(y=${"%.2f".format(it.centerYRatio)})" }}")
+            RunLogger.log("DIAG", "[$srcTag] 底部亮度=${luma.toInt()} | 命中=${obs.matchedSummary} | 原文=${lines.joinToString(" / ") { "${it.text}(y=${"%.2f".format(it.centerYRatio)})" }}")
             mainHandler.post { Toast.makeText(this@MonitorForegroundService, "诊断完成，已写入主界面日志", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun showAccessibilityGuideOverlay(reason: String) {
+        mainHandler.post {
+            val profile = DeviceProfileDetector.detectLocal()
+            val state = AccessibilityHelper.getState(this)
+            val guide = AccessibilityHelper.buildGuidanceMessage(
+                romType = profile.romType,
+                sdkInt = Build.VERSION.SDK_INT,
+                state = state
+            )
+            val builder = AlertDialog.Builder(this)
+                .setTitle("需要开启无障碍服务（免 Shizuku）")
+                .setMessage("$reason\n\n$guide")
+                .setPositiveButton("去开启无障碍") { d, _ ->
+                    d.dismiss()
+                    AccessibilityHelper.openAccessibilitySettings(this)
+                }
+                .setNegativeButton("取消") { d, _ -> d.dismiss() }
+            if (AccessibilityHelper.needsRestrictedSettingsHint()) {
+                builder.setNeutralButton("先去允许受限设置") { d, _ ->
+                    d.dismiss()
+                    AccessibilityHelper.openAppDetails(this)
+                    Toast.makeText(this, "点右上角 ⋮ → 允许受限设置，再返回开启无障碍", Toast.LENGTH_LONG).show()
+                }
+            }
+            val dlg = builder.create()
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+            dlg.window?.setType(type)
+            runCatching { dlg.show() }
         }
     }
 

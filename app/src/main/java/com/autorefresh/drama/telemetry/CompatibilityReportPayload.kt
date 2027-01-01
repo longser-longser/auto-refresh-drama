@@ -38,14 +38,17 @@ object CompatibilityReportPayload {
         reportId: String = UUID.randomUUID().toString()
     ): JSONObject {
         val checks = JSONArray()
-        val allChecks = listOf(
-            report.shizukuCheck,
-            report.screenshotCheck,
-            report.touchInjectionCheck,
-            report.virtualDisplayCheck,
-            report.audioMuteCheck,
-            report.keepAliveCheck
-        )
+        val allChecks = buildList {
+            if (report.accessibilityCheck.status != com.autorefresh.drama.device.CheckStatus.SKIPPED) {
+                add(report.accessibilityCheck)
+            }
+            add(report.shizukuCheck)
+            add(report.screenshotCheck)
+            add(report.touchInjectionCheck)
+            add(report.virtualDisplayCheck)
+            add(report.audioMuteCheck)
+            add(report.keepAliveCheck)
+        }
         for (c in allChecks) {
             checks.put(
                 JSONObject()

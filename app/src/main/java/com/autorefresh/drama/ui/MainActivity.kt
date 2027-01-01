@@ -23,6 +23,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.autorefresh.drama.BuildConfig
 import com.autorefresh.drama.R
+import com.autorefresh.drama.accessibility.AccessibilityHelper
+import com.autorefresh.drama.accessibility.AccessibilityState
+import com.autorefresh.drama.accessibility.DramaAccessibilityService
 import com.autorefresh.drama.databinding.ActivityMainBinding
 import com.autorefresh.drama.device.CapabilityProber
 import com.autorefresh.drama.device.CheckStatus
@@ -83,6 +86,7 @@ class MainActivity : AppCompatActivity() {
         loadConfigIntoUi()
         setupListeners()
         observeFlows()
+        refreshEngineStatusUi()
         maybeShowWhatsNew()
         checkForUpdates(manual = false)
         flushPendingTelemetry()
@@ -90,6 +94,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshEngineStatusUi()
         if (pendingOpenPillAfterOverlayGrant && Settings.canDrawOverlays(this)) {
             pendingOpenPillAfterOverlayGrant = false
             launchFloatingPill("已检测到悬浮窗权限开启，悬浮胶囊已自动弹出")
@@ -189,6 +194,15 @@ class MainActivity : AppCompatActivity() {
             val old = configStore.load()
             val mode = if (checkedId == R.id.rbBackground) RunMode.BACKGROUND_VIRTUAL_DISPLAY else RunMode.FOREGROUND_WATCH
             configStore.save(old.copy(runMode = mode))
+            if (mode == RunMode.BACKGROUND_VIRTUAL_DISPLAY &&
+                (!shizuku.isShizukuRunning() || !shizuku.hasShizukuPermission())
+            ) {
+                Toast.makeText(this, "后台隐身挂机与独立静音需可选 Shizuku；前台模式可免 Shizuku 直接使用", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        binding.btnEnableAccessibility.setOnClickListener {
+            showAccessibilityGuideDialog()
         }
 
         binding.btnTogglePill.setOnClickListener {
@@ -258,11 +272,11 @@ class MainActivity : AppCompatActivity() {
                         profile = profile,
                         runMode = cfg.runMode.name,
                         watchState = st.statusText,
-                        baselineFocus = "",
-                        lastFocus = "",
-                        lastOcrSummary = "",
-                        lastBottomOcrHint = "",
-                        lastError = "用户手动点击上报",
+                        baselineFocus = st.baselineFocus,
+                        lastFocus = st.lastFocus,
+                        lastOcrSummary = st.lastOcrSummary,
+                        lastBottomOcrHint = st.lastBottomOcrHint,
+                        lastError = st.lastError.ifBlank { "用户手动点击上报" },
                         recentLogs = RunLogger.logs.value
                     )
                     // Manual click is explicit user consent to upload immediately.
@@ -308,6 +322,7 @@ class MainActivity : AppCompatActivity() {
             val prober = CapabilityProber(this@MainActivity, shizuku)
             val (report, advice) = prober.runFullAudit()
             val lines = listOf(
+                report.accessibilityCheck,
                 report.shizukuCheck,
                 report.screenshotCheck,
                 report.touchInjectionCheck,
@@ -431,6 +446,8 @@ class MainActivity : AppCompatActivity() {
                 if (launch != null) startActivitySafe(launch)
                 else Toast.makeText(this, "未安装 Shizuku，请先安装官方 Shizuku App", Toast.LENGTH_LONG).show()
             }
+            SystemSettingsAction.OPEN_ACCESSIBILITY_SETTINGS ->
+                showAccessibilityGuideDialog()
             SystemSettingsAction.ENABLE_STRONG_MUTE_GUARD -> {
                 val old = configStore.load()
                 configStore.save(old.copy(strongMuteGuard = true))
@@ -501,9 +518,68 @@ class MainActivity : AppCompatActivity() {
             UpdateDialog.showWhatsNew(
                 activity = this,
                 versionName = BuildConfig.VERSION_NAME,
-                notes = "1. 接入 Supabase 云端诊断数据库，点击「一键反馈给作者」或开启自动匿名反馈可直接静默上传日志\n2. 断网缓存的诊断日志会在下次打开 App 时自动补传\n3. 上传成功/失败状态实时清晰提示"
+                notes = "1. 新增「免 Shizuku 无障碍双引擎」：前台看剧自动跳广告彻底告别 Shizuku 与电脑，重启不失效，且关闭读取窗口内容权限保护隐私\n2. 后台虚拟屏挂机与单小程序静音保留为可选 Shizuku 增强模式，并修复 Android 15 / HyperOS 2.0 虚拟屏报错\n3. 升级滑动注入引擎（无障碍原生曲线手势 + Shizuku 真实手指 MotionEvent + 多区域递进重试），解决广告页滑不动\n4. 优化 1080×2460 全面屏正片识别阈值，离页与切回本应用时自动暂停 OCR"
             )
         }
+    }
+
+    private fun refreshEngineStatusUi() {
+        val a11yState = AccessibilityHelper.getState(this)
+        val a11yCanShot = AccessibilityHelper.supportsNativeScreenshot()
+        val shizukuOk = shizuku.isShizukuRunning() && shizuku.hasShizukuPermission()
+        when (a11yState) {
+            AccessibilityState.CONNECTED -> {
+                if (a11yCanShot) {
+                    val tail = if (shizukuOk) " · Shizuku后台增强已就绪" else "（可选 Shizuku 仅后台挂机需要）"
+                    binding.tvEngineStatus.text = "引擎状态：✅ 免 Shizuku 无障碍引擎已就绪$tail"
+                    binding.tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.status_pass))
+                    binding.btnEnableAccessibility.text = "无障碍引擎已开启 ✓（免 Shizuku）"
+                } else {
+                    binding.tvEngineStatus.text = "引擎状态：⚠️ 当前系统低于 Android 11，无障碍不支持原生截屏"
+                    binding.tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.status_warn))
+                    binding.btnEnableAccessibility.text = "无障碍已开启（需 Android 11+ 或 Shizuku）"
+                }
+            }
+            AccessibilityState.ENABLED_BUT_DISCONNECTED -> {
+                binding.tvEngineStatus.text = "引擎状态：⚠️ 无障碍开关已开但服务断开，请关闭再重开"
+                binding.tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.status_warn))
+                binding.btnEnableAccessibility.text = "无障碍已断开 · 点此重开"
+            }
+            AccessibilityState.NOT_ENABLED -> {
+                if (shizukuOk) {
+                    binding.tvEngineStatus.text = "引擎状态：✅ Shizuku 引擎已就绪（也可开启无障碍免 Shizuku 使用）"
+                    binding.tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.status_pass))
+                } else {
+                    binding.tvEngineStatus.text = "引擎状态：尚未开启无障碍服务（免 Shizuku 推荐）"
+                    binding.tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.status_warn))
+                }
+                binding.btnEnableAccessibility.text = "开启无障碍服务（免 Shizuku · 推荐）"
+            }
+        }
+    }
+
+    private fun showAccessibilityGuideDialog() {
+        val profile = DeviceProfileDetector.detectLocal()
+        val state = AccessibilityHelper.getState(this)
+        val message = AccessibilityHelper.buildGuidanceMessage(
+            romType = profile.romType,
+            sdkInt = Build.VERSION.SDK_INT,
+            state = state
+        )
+        val builder = AlertDialog.Builder(this)
+            .setTitle("开启无障碍服务（免 Shizuku · 推荐）")
+            .setMessage(message)
+            .setPositiveButton("去开启无障碍") { _, _ ->
+                AccessibilityHelper.openAccessibilitySettings(this)
+            }
+            .setNegativeButton("稍后再说", null)
+        if (AccessibilityHelper.needsRestrictedSettingsHint()) {
+            builder.setNeutralButton("先去允许受限设置") { _, _ ->
+                AccessibilityHelper.openAppDetails(this)
+                Toast.makeText(this, "点右上角 ⋮ → 允许受限设置，再返回开启无障碍", Toast.LENGTH_LONG).show()
+            }
+        }
+        builder.show()
     }
 
     private fun flushPendingTelemetry() {
@@ -624,7 +700,18 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             MonitorForegroundService.uiState.collect { st ->
                 val ep = st.currentEpisode?.let { " · 第${it}集" }.orEmpty()
-                binding.tvRuntimeStatus.text = "状态：${st.statusText}$ep · 已跳过广告 ${st.skippedAdsCount} 次"
+                val eng = if (st.running && st.activeEngineLabel.isNotBlank()) " · ${st.activeEngineLabel}" else ""
+                binding.tvRuntimeStatus.text = "状态：${st.statusText}$ep · 已跳过广告 ${st.skippedAdsCount} 次$eng"
+            }
+        }
+        lifecycleScope.launch {
+            DramaAccessibilityService.isConnectedFlow.collect {
+                refreshEngineStatusUi()
+            }
+        }
+        lifecycleScope.launch {
+            shizuku.shizukuReady.collect {
+                refreshEngineStatusUi()
             }
         }
         lifecycleScope.launch {

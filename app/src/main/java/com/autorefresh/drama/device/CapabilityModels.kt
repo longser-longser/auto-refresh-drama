@@ -30,6 +30,7 @@ enum class SystemSettingsAction {
     OPEN_BATTERY_OPTIMIZATION,
     OPEN_APP_DETAILS,
     OPEN_SHIZUKU_APP,
+    OPEN_ACCESSIBILITY_SETTINGS,
     ENABLE_STRONG_MUTE_GUARD,
     NONE
 }
@@ -55,7 +56,13 @@ data class CapabilityReport(
     val keepAliveCheck: ProbeCheckResult,
     val globalVolumeBefore: Int = -1,
     val globalVolumeAfter: Int = -1,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val accessibilityCheck: ProbeCheckResult = ProbeCheckResult(
+        "ACCESSIBILITY",
+        "免Shizuku无障碍引擎",
+        CheckStatus.SKIPPED,
+        "未检测"
+    )
 )
 
 data class RemediationItem(

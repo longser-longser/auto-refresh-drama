@@ -4,4 +4,5 @@
     <string name="notif_channel_name">短剧助手运行状态</string>
     <string name="notif_action_stop">停止</string>
     <string name="notif_action_pullback">拉回主屏</string>
+    <string name="accessibility_service_description">免 Shizuku 自动过短剧广告引擎：仅用于在刷剧时本地识别广告倒计时并执行上划手势。本服务已关闭读取窗口文字权限，绝不读取微信聊天记录、通讯录或输入框内容。</string>
 </resources>

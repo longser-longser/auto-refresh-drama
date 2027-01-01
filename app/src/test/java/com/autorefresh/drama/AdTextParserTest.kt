@@ -103,4 +103,31 @@ class AdTextParserTest {
         )
         assertTrue(ready.isReadyToSwipeBanner)
     }
+
+    @Test
+    fun parsesTallScreenDramaUiAt073To080WithoutFalseAd() {
+        val drama = AdTextParser.parseBottomRoi(
+            listOf(
+                OcrLine("309.3万热度", 0.74f),
+                OcrLine("第9集·选集>", 0.798f),
+                OcrLine("广告", 0.78f)
+            ),
+            bottomBarLuma = 36f
+        )
+        assertTrue(drama.hasDramaUi)
+        assertEquals(9, drama.episodeNumber)
+        assertFalse(drama.hasAdBadge)
+        assertFalse(drama.isAdPresent)
+        assertFalse(drama.matchedSummary.contains("adBadge"))
+
+        val browse = AdTextParser.parseBottomRoi(
+            listOf(
+                OcrLine("稍后看", 0.73f),
+                OcrLine("有好剧提醒我>", 0.90f)
+            ),
+            bottomBarLuma = 18f
+        )
+        assertTrue(browse.hasDramaUi)
+        assertFalse(browse.isAdPresent)
+    }
 }

@@ -11,10 +11,12 @@ data class SwipeTrajectory(
 )
 
 /**
- * Generates humanized upward swipe trajectories strictly inside the safe video area:
- * - Start y in [0.68..0.74] (clear of bottom ad card y>=0.78, CTA buttons, and Xiaomi gesture pill)
- * - End y in [0.15..0.26] (clear of top Mini Program Home/PiP/capsule bar y<=0.11)
- * - Snappier fling speeds so WeChat Mini Program vertical Swiper reliably crosses fling threshold.
+ * Generates humanized upward swipe trajectories with multi-zone escalation across retries:
+ * - attempt 0: Safe video zone (y: 0.69..0.73 -> 0.20..0.25)
+ * - attempt 1: Black strip below video, above ad CTA card (y: 0.78..0.81 -> 0.18..0.23, x >= 0.48)
+ * - attempt 2: Bottom "可上滑看短剧 ↑" banner, strictly below CTA card (0.835..0.915)
+ *              and above Xiaomi gesture pill (>= 0.98) (y: 0.935..0.955 -> 0.26..0.32)
+ * - attempt 3+: Left-mid alternate brisk fling (y: 0.62..0.66 -> 0.16..0.20)
  */
 object SwipePlanner {
 
@@ -27,28 +29,44 @@ object SwipePlanner {
         val w = width.coerceAtLeast(360)
         val h = height.coerceAtLeast(640)
 
-        val x1Ratio = 0.45f + random.nextFloat() * 0.11f // [0.45, 0.56]
-        val x2Ratio = (x1Ratio + (random.nextFloat() - 0.5f) * 0.05f).coerceIn(0.42f, 0.58f)
+        val x1Ratio: Float
+        val x2Ratio: Float
+        val y1Ratio: Float
+        val y2Ratio: Float
+        val durationMs: Int
 
-        val (y1Ratio, y2Ratio, durationMs) = when {
-            retryAttempt <= 0 -> Triple(
-                0.69f + random.nextFloat() * 0.04f, // [0.69, 0.73]
-                0.20f + random.nextFloat() * 0.06f, // [0.20, 0.26]
-                250 + random.nextInt(81)            // [250, 330] ms snappy fling
-            )
-            retryAttempt == 1 -> Triple(
-                0.70f + random.nextFloat() * 0.04f, // [0.70, 0.74]
-                0.17f + random.nextFloat() * 0.05f, // [0.17, 0.22]
-                190 + random.nextInt(51)            // [190, 240] ms faster fling
-            )
-            else -> Triple(
-                0.71f + random.nextFloat() * 0.03f, // [0.71, 0.74]
-                0.15f + random.nextFloat() * 0.04f, // [0.15, 0.19]
-                160 + random.nextInt(51)            // [160, 210] ms longest/fastest fling
-            )
+        when {
+            retryAttempt <= 0 -> {
+                x1Ratio = 0.46f + random.nextFloat() * 0.10f // [0.46, 0.56]
+                x2Ratio = (x1Ratio + (random.nextFloat() - 0.5f) * 0.05f).coerceIn(0.42f, 0.58f)
+                y1Ratio = 0.69f + random.nextFloat() * 0.04f // [0.69, 0.73]
+                y2Ratio = 0.20f + random.nextFloat() * 0.05f // [0.20, 0.25]
+                durationMs = 340 + random.nextInt(81)        // [340, 420] ms
+            }
+            retryAttempt == 1 -> {
+                x1Ratio = 0.48f + random.nextFloat() * 0.12f // [0.48, 0.60] clear of left speaker icon
+                x2Ratio = (x1Ratio + (random.nextFloat() - 0.5f) * 0.05f).coerceIn(0.45f, 0.62f)
+                y1Ratio = 0.78f + random.nextFloat() * 0.03f // [0.78, 0.81] above CTA card
+                y2Ratio = 0.18f + random.nextFloat() * 0.05f // [0.18, 0.23]
+                durationMs = 480 + random.nextInt(81)        // [480, 560] ms
+            }
+            retryAttempt == 2 -> {
+                x1Ratio = 0.44f + random.nextFloat() * 0.12f // [0.44, 0.56]
+                x2Ratio = (x1Ratio + (random.nextFloat() - 0.5f) * 0.04f).coerceIn(0.42f, 0.58f)
+                y1Ratio = 0.935f + random.nextFloat() * 0.02f // [0.935, 0.955] bottom ready banner
+                y2Ratio = 0.26f + random.nextFloat() * 0.06f  // [0.26, 0.32]
+                durationMs = 380 + random.nextInt(81)         // [380, 460] ms
+            }
+            else -> {
+                x1Ratio = 0.30f + random.nextFloat() * 0.10f // [0.30, 0.40] left-mid alternate
+                x2Ratio = (x1Ratio + (random.nextFloat() - 0.5f) * 0.04f).coerceIn(0.28f, 0.42f)
+                y1Ratio = 0.62f + random.nextFloat() * 0.04f // [0.62, 0.66]
+                y2Ratio = 0.16f + random.nextFloat() * 0.04f // [0.16, 0.20]
+                durationMs = 240 + random.nextInt(61)        // [240, 300] ms
+            }
         }
 
-        val y1 = (h * y1Ratio).toInt().coerceAtMost((h * 0.75f).toInt())
+        val y1 = (h * y1Ratio).toInt().coerceAtMost((h * 0.96f).toInt())
         val y2 = (h * y2Ratio).toInt().coerceAtLeast((h * 0.14f).toInt())
         return SwipeTrajectory(
             x1 = (w * x1Ratio).toInt(),

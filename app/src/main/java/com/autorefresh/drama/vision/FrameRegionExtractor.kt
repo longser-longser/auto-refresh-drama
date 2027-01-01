@@ -33,6 +33,52 @@ object FrameRegionExtractor {
         }.getOrNull()
     }
 
+    /** Crops a normalized vertical band directly from an in-memory Bitmap (used by Accessibility engine). */
+    fun cropRegionFromBitmap(
+        source: Bitmap,
+        topRatio: Float,
+        heightRatio: Float,
+        sampleSize: Int = 1,
+        exclusionRectScreen: Rect? = null,
+        screenWidth: Int = 0,
+        screenHeight: Int = 0
+    ): Bitmap? {
+        val fullW = source.width
+        val fullH = source.height
+        if (fullW <= 0 || fullH <= 0) return null
+        val scale = sampleSize.coerceAtLeast(1)
+        val topPx = (fullH * topRatio).toInt().coerceIn(0, fullH - 1)
+        val bottomPx = (fullH * (topRatio + heightRatio)).toInt().coerceIn(topPx + 1, fullH)
+        val cropRect = Rect(0, topPx, fullW, bottomPx)
+        val outW = (fullW / scale).coerceAtLeast(1)
+        val outH = (cropRect.height() / scale).coerceAtLeast(1)
+
+        return runCatching {
+            val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawBitmap(source, cropRect, Rect(0, 0, outW, outH), null)
+            if (exclusionRectScreen != null && screenWidth > 0 && screenHeight > 0) {
+                maskExclusionRect(out, cropRect, exclusionRectScreen, fullW, fullH, screenWidth, screenHeight)
+            }
+            out
+        }.getOrNull()
+    }
+
+    /** Allocates a fresh downsampled ARGB_8888 copy so recycling source never invalidates the result. */
+    fun scaleDownBitmap(source: Bitmap, sampleSize: Int = 2): Bitmap? {
+        val w = source.width
+        val h = source.height
+        if (w <= 0 || h <= 0) return null
+        val s = sampleSize.coerceAtLeast(1)
+        val outW = (w / s).coerceAtLeast(1)
+        val outH = (h / s).coerceAtLeast(1)
+        return runCatching {
+            val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            Canvas(out).drawBitmap(source, Rect(0, 0, w, h), Rect(0, 0, outW, outH), null)
+            out
+        }.getOrNull()
+    }
+
     fun decodeRegion(
         pngBytes: ByteArray,
         topRatio: Float,

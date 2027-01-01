@@ -80,25 +80,42 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="前台看剧辅助模式（自然播完，自动过广告）"
+                        android:text="前台看剧辅助模式（免 Shizuku · 推荐）"
                         android:textColor="@color/brand_text_primary" />
 
                     <RadioButton
                         android:id="@+id/rbBackground"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="后台挂机刷时长模式（虚拟副屏 + 单小程序静音）"
+                        android:text="后台隐身挂机模式（虚拟屏 + 独立静音 · 需 Shizuku）"
                         android:textColor="@color/brand_text_primary" />
                 </RadioGroup>
+
+                <TextView
+                    android:id="@+id/tvEngineStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="引擎状态：正在检测..."
+                    android:textColor="@color/brand_text_secondary"
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/tvRuntimeStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="4dp"
                     android:text="状态：待机 · 已跳过广告 0 次"
                     android:textColor="@color/brand_primary"
                     android:textSize="13sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnEnableAccessibility"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="开启无障碍服务（免 Shizuku · 推荐）" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -179,7 +196,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:lineSpacingMultiplier="1.35"
-                    android:text="尚未检测。点击下方按钮将先弹出模态授权对话框。"
+                    android:text="尚未检测。免 Shizuku 无障碍模式也可直接体检；点击下方按钮将先弹出授权说明。"
                     android:textColor="@color/brand_text_secondary"
                     android:textSize="12sp" />
 
@@ -224,7 +241,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="授权Shizuku" />
+                        android:text="授权Shizuku(可选后台)" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnInspectAudio"

@@ -15,7 +15,11 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.Display
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.MotionEvent
 import androidx.annotation.Keep
 import org.json.JSONArray
 import org.json.JSONObject
@@ -172,6 +176,10 @@ class ShellUserService : IShellService.Stub {
         y2: Int,
         durationMs: Int
     ): String {
+        val motionRes = injectSmoothFingerSwipe(displayId, x1, y1, x2, y2, durationMs)
+        if (motionRes.optBoolean("ok") || motionRes.optBoolean("securityBlocked")) {
+            return motionRes.toString()
+        }
         val args = if (displayId > Display.DEFAULT_DISPLAY) {
             arrayOf(
                 "/system/bin/input", "-d", displayId.toString(),
@@ -183,7 +191,157 @@ class ShellUserService : IShellService.Stub {
                 "swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), durationMs.toString()
             )
         }
-        return execShellJson(args).toString()
+        val fallback = execShellJson(args)
+        val note = "method=shell_input_fallback (${motionRes.optString("stderr").take(80)})"
+        val prev = fallback.optString("stdout")
+        fallback.put("stdout", if (prev.isBlank()) note else "$prev | $note")
+        return fallback.toString()
+    }
+
+    private fun injectSmoothFingerSwipe(
+        displayId: Int,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int
+    ): JSONObject {
+        val resp = JSONObject()
+        val (injector, method, label) = resolveInputInjector()
+            ?: return resp.put("ok", false).put("exitCode", -1)
+                .put("stdout", "").put("stderr", "no input injector")
+                .put("securityBlocked", false)
+
+        val setDisplayIdMethod = runCatching {
+            MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+        }.getOrNull()
+        val deviceId = findTouchscreenDeviceId()
+
+        val prop = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+        val props = arrayOf(prop)
+        val coord = MotionEvent.PointerCoords().apply {
+            pressure = 1.0f
+            size = 0.08f
+            touchMajor = 18.0f
+            touchMinor = 16.0f
+        }
+        val coords = arrayOf(coord)
+
+        val dur = durationMs.coerceIn(140, 1200)
+        val stepMs = 10L
+        val steps = (dur / stepMs).toInt().coerceIn(14, 90)
+        val downTime = SystemClock.uptimeMillis()
+
+        fun dispatchPoint(action: Int, x: Float, y: Float, pressure: Float, eventTime: Long): Boolean {
+            coord.x = x
+            coord.y = y
+            coord.pressure = pressure
+            coord.size = if (pressure > 0f) 0.08f else 0f
+            coord.touchMajor = if (pressure > 0f) 18.0f else 0f
+            coord.touchMinor = if (pressure > 0f) 16.0f else 0f
+            val ev = MotionEvent.obtain(
+                downTime,
+                eventTime,
+                action,
+                1,
+                props,
+                coords,
+                0,
+                0,
+                1.0f,
+                1.0f,
+                deviceId,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
+            return try {
+                if (displayId > Display.DEFAULT_DISPLAY && setDisplayIdMethod != null) {
+                    runCatching { setDisplayIdMethod.invoke(ev, displayId) }
+                }
+                (method.invoke(injector, ev, 0) as? Boolean) == true
+            } finally {
+                ev.recycle()
+            }
+        }
+
+        return try {
+            if (!dispatchPoint(MotionEvent.ACTION_DOWN, x1.toFloat(), y1.toFloat(), 1.0f, downTime)) {
+                return resp.put("ok", false).put("exitCode", -1)
+                    .put("stdout", "").put("stderr", "$label ACTION_DOWN returned false")
+                    .put("securityBlocked", false)
+            }
+            for (i in 1 until steps) {
+                Thread.sleep(stepMs)
+                val t = i.toFloat() / steps.toFloat()
+                val progress = 0.20f * t + 0.80f * Math.pow(t.toDouble(), 1.25).toFloat()
+                val wobble = Math.sin(Math.PI * t).toFloat() * 6f
+                val cx = x1 + (x2 - x1) * progress + wobble
+                val cy = y1 + (y2 - y1) * progress
+                dispatchPoint(MotionEvent.ACTION_MOVE, cx, cy, 1.0f, SystemClock.uptimeMillis())
+            }
+            Thread.sleep(stepMs)
+            val upOk = dispatchPoint(MotionEvent.ACTION_UP, x2.toFloat(), y2.toFloat(), 0.0f, SystemClock.uptimeMillis())
+            resp.put("ok", upOk)
+                .put("exitCode", if (upOk) 0 else -1)
+                .put("stdout", "method=$label dev=$deviceId steps=$steps")
+                .put("stderr", if (upOk) "" else "$label ACTION_UP returned false")
+                .put("securityBlocked", false)
+        } catch (t: Throwable) {
+            val cause = t.cause ?: t
+            val msg = "${cause.javaClass.simpleName}: ${cause.message.orEmpty()}"
+            val sec = msg.contains("SecurityException", ignoreCase = true) ||
+                msg.contains("INJECT_EVENTS", ignoreCase = true)
+            resp.put("ok", false)
+                .put("exitCode", -1)
+                .put("stdout", "")
+                .put("stderr", msg)
+                .put("securityBlocked", sec)
+        }
+    }
+
+    private fun resolveInputInjector(): Triple<Any, Method, String>? {
+        runCatching {
+            val cls = Class.forName("android.hardware.input.InputManagerGlobal")
+            val inst = cls.getMethod("getInstance").invoke(null) ?: return@runCatching null
+            val m = cls.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+            Triple(inst, m, "InputManagerGlobal")
+        }.getOrNull()?.let { return it }
+
+        runCatching {
+            val cls = Class.forName("android.hardware.input.InputManager")
+            val inst = cls.getMethod("getInstance").invoke(null) ?: return@runCatching null
+            val m = cls.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+            Triple(inst, m, "InputManager")
+        }.getOrNull()?.let { return it }
+
+        runCatching {
+            val sm = Class.forName("android.os.ServiceManager")
+            val binder = sm.getMethod("getService", String::class.java).invoke(null, "input") as? IBinder
+                ?: return@runCatching null
+            val stub = Class.forName("android.hardware.input.IInputManager\$Stub")
+            val inst = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                ?: return@runCatching null
+            val m = inst.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+            Triple(inst, m, "IInputManager")
+        }.getOrNull()?.let { return it }
+
+        return null
+    }
+
+    private fun findTouchscreenDeviceId(): Int {
+        return runCatching {
+            for (id in InputDevice.getDeviceIds()) {
+                val dev = InputDevice.getDevice(id) ?: continue
+                if (!dev.isVirtual && (dev.sources and InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN) {
+                    return@runCatching id
+                }
+            }
+            0
+        }.getOrDefault(0)
     }
 
     override fun tapOnDisplay(displayId: Int, x: Int, y: Int): String {
@@ -314,7 +472,12 @@ class ShellUserService : IShellService.Stub {
                 }
             } catch (t: Throwable) {
                 val cause = t.cause ?: t
-                lastError = "${cause.javaClass.simpleName}: ${cause.message.orEmpty()}"
+                val msg = "${cause.javaClass.simpleName}: ${cause.message.orEmpty()}"
+                lastError = if (msg.contains("packageName", ignoreCase = true)) {
+                    "$msg (opPkg=${runCatching { dm.javaClass.getDeclaredField("mContext").apply { isAccessible = true }.get(dm)?.let { (it as? Context)?.opPackageName } }.getOrNull()})"
+                } else {
+                    msg
+                }
             }
         }
 
@@ -612,14 +775,24 @@ class ShellUserService : IShellService.Stub {
     }
 
     private fun getDisplayManager(): DisplayManager? {
-        appContext?.getSystemService(Context.DISPLAY_SERVICE)?.let {
-            return it as? DisplayManager
-        }
-        return runCatching {
+        // ShellUserService runs under uid 2000 (com.android.shell). On Android 14/15,
+        // DisplayManager.createVirtualDisplay enforces opPackageName matches calling uid.
+        runCatching {
+            appContext
+                ?.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
+                ?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        }.getOrNull()?.let { return it }
+
+        runCatching {
             val at = Class.forName("android.app.ActivityThread")
-            val app = at.getMethod("currentApplication").invoke(null) as? Context
-            app?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        }.getOrNull()
+            val thread = at.getMethod("currentActivityThread").invoke(null)
+            val sysCtx = thread?.javaClass?.getMethod("getSystemContext")?.invoke(thread) as? Context
+            sysCtx
+                ?.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
+                ?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        }.getOrNull()?.let { return it }
+
+        return appContext?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
     }
 
     private fun invokeCreateVirtualDisplay(

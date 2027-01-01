@@ -6,7 +6,37 @@ object DeviceCapabilityAdvisor {
         val items = mutableListOf<RemediationItem>()
         val rom = report.deviceProfile.romType
 
-        // 1. Shizuku status
+        // 0. No-Shizuku Accessibility Engine
+        if (report.accessibilityCheck.status == CheckStatus.FAIL ||
+            report.accessibilityCheck.errorCode == "SERVICE_DISCONNECTED"
+        ) {
+            val state = if (report.accessibilityCheck.errorCode == "SERVICE_DISCONNECTED") {
+                com.autorefresh.drama.accessibility.AccessibilityState.ENABLED_BUT_DISCONNECTED
+            } else {
+                com.autorefresh.drama.accessibility.AccessibilityState.NOT_ENABLED
+            }
+            val tip = com.autorefresh.drama.accessibility.AccessibilityHelper.buildGuidanceMessage(
+                romType = rom,
+                sdkInt = report.deviceProfile.androidSdkInt,
+                state = state
+            )
+            items.add(
+                RemediationItem(
+                    severity = report.accessibilityCheck.status,
+                    title = if (state == com.autorefresh.drama.accessibility.AccessibilityState.ENABLED_BUT_DISCONNECTED) {
+                        "无障碍服务已断开"
+                    } else {
+                        "建议开启无障碍服务（免 Shizuku）"
+                    },
+                    reason = report.accessibilityCheck.detail,
+                    suggestion = tip,
+                    actionLabel = "去开启无障碍(免Shizuku)",
+                    action = SystemSettingsAction.OPEN_ACCESSIBILITY_SETTINGS
+                )
+            )
+        }
+
+        // 1. Shizuku status (only warn when actually failed, NOT when skipped in pure Accessibility mode)
         if (report.shizukuCheck.status == CheckStatus.FAIL) {
             items.add(
                 RemediationItem(
@@ -129,9 +159,18 @@ object DeviceCapabilityAdvisor {
 
         // 5. Keep-alive / Overlay
         if (report.keepAliveCheck.status != CheckStatus.PASS) {
+            val withShizuku = report.shizukuCheck.status == CheckStatus.PASS
             val brandTip = when (rom) {
-                RomType.MIUI_HYPEROS -> "请将本 App 与 Shizuku 省电策略设为「无限制」，并在多任务界面下拉锁定卡片。"
-                RomType.COLOROS_OPLUS -> "请在电池管理中允许本 App 与 Shizuku 完全后台行为与自启动。"
+                RomType.MIUI_HYPEROS -> if (withShizuku) {
+                    "请将本 App 与 Shizuku 省电策略设为「无限制」，并在多任务界面下拉锁定卡片。"
+                } else {
+                    "请将本 App 省电策略设为「无限制」，并在多任务界面下拉锁定卡片。"
+                }
+                RomType.COLOROS_OPLUS -> if (withShizuku) {
+                    "请在电池管理中允许本 App 与 Shizuku 完全后台行为与自启动。"
+                } else {
+                    "请在电池管理中允许本 App 完全后台行为与自启动。"
+                }
                 RomType.ORIGINOS_VIVO -> "请在省电设置中允许后台高耗电与自启动。"
                 RomType.HARMONY_EMUI_MAGIC -> "请在「应用启动管理」切换为手动管理并全部打开。"
                 else -> "建议授予悬浮窗权限并关闭本应用的电池优化，避免后台被杀。"

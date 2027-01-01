@@ -30,7 +30,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:lineSpacingMultiplier="1.35"
-            android:text="为针对你的手机型号和系统版本给出最稳妥的运行与防失效方案，授权后将本地执行以下 6 项只读/临时检测：\n\n1. Shizuku 服务运行与授权状态\n2. 内存管道截屏与离线 OCR 耗时\n3. 模拟滑动手势是否被系统安全策略拦截\n4. 后台隐藏虚拟副屏三层兼容能力（测完即销毁）\n5. 单小程序独立静音能力（绝不修改全局音量键）\n6. 悬浮窗与后台电池保活状态\n\n隐私承诺：全程仅在本地运行，不读取微信聊天、相册、通讯录或账号数据，不保存截图。"
+            android:text="为针对你的手机型号和系统版本给出最稳妥的运行与防失效方案，授权后将本地执行以下 6 项只读/临时检测：\n\n1. 免 Shizuku 无障碍引擎 / Shizuku（可选后台增强）就绪状态\n2. 内存管道截屏与离线 OCR 耗时\n3. 模拟滑动手势是否被系统安全策略拦截\n4. 后台隐藏虚拟副屏三层兼容能力（测完即销毁）\n5. 单小程序独立静音能力（绝不修改全局音量键）\n6. 悬浮窗与后台电池保活状态\n\n隐私承诺：全程仅在本地运行，不读取微信聊天、相册、通讯录或账号数据，不保存截图。"
             android:textColor="@color/brand_text_secondary"
             android:textSize="13sp" />
 

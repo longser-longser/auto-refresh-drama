@@ -6,7 +6,7 @@ data class OcrLine(
 )
 
 data class AdParserConfig(
-    val dramaKeywords: List<String> = listOf("选集", "稍后看", "热度", "可能使用AI技术生成", "AI技术生成"),
+    val dramaKeywords: List<String> = listOf("选集", "稍后看", "热度", "可能使用AI技术生成", "AI技术生成", "有好剧提醒我"),
     val adBadgeKeywords: List<String> = listOf("广告"),
     val adCtaKeywords: List<String> = listOf(
         "打开游戏", "查看详情", "立即下载", "进入小程序", "立即体验", "去看看", "了解详情", "打开应用", "点击下载",
@@ -80,8 +80,8 @@ object AdTextParser {
                 rawBottom.add("${txt.take(28)}@${"%.2f".format(y)}")
             }
 
-            // 1. Positive Drama UI check (y in [0.80, 0.995])
-            if (y >= 0.80f) {
+            // 1. Positive Drama UI check (lowered to y >= 0.72f for tall 1080x2460 screens)
+            if (y >= 0.72f) {
                 EPISODE_REGEX.find(txt)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { ep ->
                     episodeNumber = ep
                     hasDramaUi = true
@@ -115,15 +115,13 @@ object AdTextParser {
                 }
             }
 
-            // 3. Ad metadata card check (y in [0.74, 0.93])
-            if (y in 0.74f..0.93f) {
-                if (config.adBadgeKeywords.any { kw -> kw.isNotBlank() && txt.contains(kw, ignoreCase = true) }) {
+            // 3. Ad metadata card check (y in [0.74, 0.94], dark bottom bar)
+            if (y in 0.74f..0.94f && isDarkBottom) {
+                if (txt.length <= 18 && config.adBadgeKeywords.any { kw -> kw.isNotBlank() && txt.contains(kw, ignoreCase = true) }) {
                     hasAdBadge = true
-                    summary.add("adBadge")
                 }
-                if (isDarkBottom && config.adCtaKeywords.any { kw -> kw.isNotBlank() && txt.contains(kw, ignoreCase = true) }) {
+                if (config.adCtaKeywords.any { kw -> kw.isNotBlank() && txt.contains(kw, ignoreCase = true) }) {
                     hasAdCta = true
-                    summary.add("adCta")
                 }
             }
         }
@@ -132,6 +130,8 @@ object AdTextParser {
         // suppress spurious ad badge/CTA matches from drama titles/descriptions.
         val finalAdBadge = if (hasDramaUi && countdownSeconds == null && !isReadyToSwipeBanner) false else hasAdBadge
         val finalAdCta = if (hasDramaUi && countdownSeconds == null && !isReadyToSwipeBanner) false else hasAdCta
+        if (finalAdBadge) summary.add("adBadge")
+        if (finalAdCta) summary.add("adCta")
 
         return FrameObservation(
             hasDramaUi = hasDramaUi,

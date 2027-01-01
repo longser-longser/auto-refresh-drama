@@ -1,15 +1,13 @@
-name: Release Android APK
+name: Android CI
 
 on:
   push:
-    tags:
-      - "v*"
-
-permissions:
-  contents: write
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
-  build-and-release:
+  build-and-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +23,7 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Build Debug APK
+      - name: Run Unit Tests and Build Debug APK
         env:
           UPDATE_GITHUB_REPO: ${{ github.repository }}
           UPDATE_GITEE_REPO: ${{ vars.UPDATE_GITEE_REPO }}
@@ -33,9 +31,3 @@ jobs:
           TELEMETRY_SERVER_URL: ${{ secrets.TELEMETRY_SERVER_URL }}
           TELEMETRY_API_KEY: ${{ secrets.TELEMETRY_API_KEY }}
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app/build/outputs/apk/debug/app-debug.apk
-          generate_release_notes: true

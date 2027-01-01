@@ -175,14 +175,15 @@ object DeviceCapabilityAdvisor {
                 RomType.HARMONY_EMUI_MAGIC -> "请在「应用启动管理」切换为手动管理并全部打开。"
                 else -> "建议授予悬浮窗权限并关闭本应用的电池优化，避免后台被杀。"
             }
+            val isNoOverlay = report.keepAliveCheck.errorCode == "NO_OVERLAY"
             items.add(
                 RemediationItem(
                     severity = report.keepAliveCheck.status,
                     title = "悬浮窗 / 后台保活待完善",
                     reason = report.keepAliveCheck.detail,
                     suggestion = brandTip,
-                    actionLabel = "去设置电池优化",
-                    action = SystemSettingsAction.OPEN_BATTERY_OPTIMIZATION
+                    actionLabel = if (isNoOverlay) "去开启悬浮窗" else "去设置电池优化",
+                    action = if (isNoOverlay) SystemSettingsAction.OPEN_OVERLAY_SETTINGS else SystemSettingsAction.OPEN_BATTERY_OPTIMIZATION
                 )
             )
         }

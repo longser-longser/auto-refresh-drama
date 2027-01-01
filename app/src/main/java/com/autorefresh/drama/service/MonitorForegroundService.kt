@@ -140,8 +140,11 @@ class MonitorForegroundService : LifecycleService() {
         pill = FloatingPillController(
             context = this,
             onToggleRun = {
-                if (loopJob?.isActive == true) stopMonitoring(pullBack = false)
-                else startMonitoring()
+                if (loopJob?.isActive == true) {
+                    stopMonitoring(pullBack = isBackgroundModeActive || activeDisplayId > Display.DEFAULT_DISPLAY)
+                } else {
+                    startMonitoring()
+                }
             },
             onLongPressMenu = { showPillMenu() }
         )
@@ -266,8 +269,22 @@ class MonitorForegroundService : LifecycleService() {
             isBackgroundModeActive = cfg.runMode == RunMode.BACKGROUND_VIRTUAL_DISPLAY
 
             val tasks = shizuku.listMiniProgramTasks()
-            val matchedTarget = MiniProgramMatcher.matchTargetMiniProgram(tasks, cfg.muteTargets)
+            val normFocus = normalizeComponent(rawFocus)
+            val focusedTarget = if (normFocus.contains("AppBrandUI", ignoreCase = true)) {
+                tasks.firstOrNull {
+                    it.displayId == Display.DEFAULT_DISPLAY &&
+                        normalizeComponent(it.component).equals(normFocus, ignoreCase = true)
+                }
+            } else {
+                null
+            }
+            val matchedTarget = focusedTarget
+                ?: MiniProgramMatcher.matchTargetMiniProgram(tasks, cfg.muteTargets)
                 ?: MiniProgramMatcher.findActiveMiniProgramOnDisplay(tasks, Display.DEFAULT_DISPLAY)
+
+            val (physW, physH) = getPhysicalDisplaySize()
+            targetWidth = physW
+            targetHeight = physH
 
             if (isBackgroundModeActive) {
                 if (matchedTarget == null) {
@@ -277,7 +294,7 @@ class MonitorForegroundService : LifecycleService() {
                     return@launch
                 }
                 val vdW = 720
-                val vdH = (720f * (dm.heightPixels.toFloat() / dm.widthPixels.toFloat())).toInt().coerceIn(1280, 1680)
+                val vdH = (720f * (physH.toFloat() / physW.toFloat())).toInt().coerceIn(1280, 1720)
                 val vd = shizuku.createVirtualDisplay(vdW, vdH, 320, tryTrusted = true)
                 if (!vd.ok || vd.displayId <= Display.DEFAULT_DISPLAY) {
                     RunLogger.log("VD", "虚拟副屏创建失败(${vd.tier}): ${vd.error}")
@@ -305,15 +322,40 @@ class MonitorForegroundService : LifecycleService() {
                         }
                         targetWidth = vdW
                         targetHeight = vdH
-                        RunLogger.log("VD", "已迁移「${matchedTarget.label}」(task=${matchedTarget.taskId}) 到虚拟屏 #$activeDisplayId (${vd.tier})")
+                        RunLogger.log("VD", "已迁移「${matchedTarget.label}」(task=${matchedTarget.taskId}, ${vdW}x${vdH}) 到虚拟屏 #$activeDisplayId (${vd.tier})")
                         if (cfg.ignoreAudioFocusInBg) {
                             shizuku.setAudioFocusIgnored("com.tencent.mm", true)
                             RunLogger.log("AUDIO", "已开启后台防抢音频焦点")
                         }
-                        // Brief settle time before checking first virtual frame
-                        delay(1500L)
+                        // Settle time then verify task actually stayed on virtual display
+                        delay(1200L)
+                        val postTasks = shizuku.listMiniProgramTasks()
+                        val aliveOnVd = postTasks.any {
+                            it.taskId == matchedTarget.taskId && it.displayId == vd.displayId
+                        }
                         val firstFrame = shizuku.captureVirtualDisplayPng()
-                        RunLogger.log("VD", if (firstFrame != null) "后台虚拟屏首帧渲染正常 (${firstFrame.size}B)" else "后台虚拟屏暂未收到首帧，稍后将重试")
+                        val frames = shizuku.ping()?.optLong("virtualFrames", 0L) ?: 0L
+                        if (!aliveOnVd) {
+                            val detail = "VD_TASK_LOST: task=${matchedTarget.taskId} frames=$frames postTasks=${postTasks.joinToString { "${it.taskId}@d${it.displayId}" }}"
+                            RunLogger.log("VD", "迁移后小程序未停留在虚拟屏 #$activeDisplayId（可能被系统或微信退回主屏），已自动释放虚拟屏并切回前台模式 | $detail")
+                            shizuku.destroyVirtualDisplay()
+                            isBackgroundModeActive = false
+                            activeDisplayId = Display.DEFAULT_DISPLAY
+                            hostedTaskId = -1
+                            targetWidth = physW
+                            targetHeight = physH
+                            reportBugAsync(BugReportPayload.TRIGGER_CAPTURE_FAILED, detail)
+                            alertUser("系统/微信将小程序退回了主屏，已自动切回前台安全模式（不会退出短剧）")
+                        } else {
+                            RunLogger.log("VD", "后台虚拟屏运行正常 (frames=$frames, firstFrame=${firstFrame?.size ?: 0}B)")
+                            mainHandler.post {
+                                Toast.makeText(
+                                    this@MonitorForegroundService,
+                                    "✅ 短剧已移入后台隐藏副屏挂机！现在可自由刷其他 App（再点胶囊停止会自动拉回主屏，长按可窥屏）",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
                     }
                 }
             }
@@ -995,6 +1037,27 @@ class MonitorForegroundService : LifecycleService() {
                 runCatching { dlg.show() }
             }
         }
+    }
+
+    private fun normalizeComponent(raw: String): String {
+        val s = raw.trim()
+        val slash = s.indexOf('/')
+        if (slash <= 0 || slash >= s.length - 1) return s
+        val pkg = s.substring(0, slash)
+        val cls = s.substring(slash + 1)
+        return if (cls.startsWith(".")) "$pkg/$pkg$cls" else s
+    }
+
+    private fun getPhysicalDisplaySize(): Pair<Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
+            }
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
     }
 
     private fun readBatteryPercent(): Int {

@@ -136,7 +136,7 @@ class DramaWatchStateMachine(
         val hasBaseline = input.baselineFocus.isNotBlank()
         val focusDeviated = hasBaseline &&
             input.currentFocus.isNotBlank() &&
-            !input.currentFocus.equals(input.baselineFocus, ignoreCase = true)
+            !normalizeComponent(input.currentFocus).equals(normalizeComponent(input.baselineFocus), ignoreCase = true)
 
         if (focusDeviated) {
             val sinceSwipe = if (lastSwipeTimeMs > 0L) input.nowMs - lastSwipeTimeMs else Long.MAX_VALUE
@@ -367,5 +367,14 @@ class DramaWatchStateMachine(
     private fun buildDramaStatus(): String {
         val ep = currentEpisode
         return if (ep != null) "第${ep}集 · 过${skippedAdsCount}" else "看剧中 · 过${skippedAdsCount}"
+    }
+
+    private fun normalizeComponent(raw: String): String {
+        val s = raw.trim()
+        val slash = s.indexOf('/')
+        if (slash <= 0 || slash >= s.length - 1) return s
+        val pkg = s.substring(0, slash)
+        val cls = s.substring(slash + 1)
+        return if (cls.startsWith(".")) "$pkg/$pkg$cls" else s
     }
 }

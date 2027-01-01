@@ -518,7 +518,7 @@ class MainActivity : AppCompatActivity() {
             UpdateDialog.showWhatsNew(
                 activity = this,
                 versionName = BuildConfig.VERSION_NAME,
-                notes = "1. 新增「免 Shizuku 无障碍双引擎」：前台看剧自动跳广告彻底告别 Shizuku 与电脑，重启不失效，且关闭读取窗口内容权限保护隐私\n2. 后台虚拟屏挂机与单小程序静音保留为可选 Shizuku 增强模式，并修复 Android 15 / HyperOS 2.0 虚拟屏报错\n3. 升级滑动注入引擎（无障碍原生曲线手势 + Shizuku 真实手指 MotionEvent + 多区域递进重试），解决广告页滑不动\n4. 优化 1080×2460 全面屏正片识别阈值，离页与切回本应用时自动暂停 OCR"
+                notes = "1. 修复后台虚拟屏挂机标志位（移除多余系统装饰位，避免 HyperOS 副屏拉起桌面）\n2. 后台虚拟屏移入后自动校验存活状态与物理宽高比（720×1640），并弹出清晰提示；再点悬浮胶囊停止时自动将短剧拉回主屏\n3. 统一组件名缩写格式（AppBrandUI），避免后台误触发返回\n4. 修复体检提示中未开启悬浮窗按钮错误跳转到电池优化的问题"
             )
         }
     }

@@ -418,18 +418,17 @@ class ShellUserService : IShellService.Stub {
         imageReader = reader
 
         val flagsTrusted =
-            (1 shl 0) or // VIRTUAL_DISPLAY_FLAG_PUBLIC
-            (1 shl 3) or // VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            (1 shl 6) or // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
-            (1 shl 9) or // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
+            (1 shl 0) or  // VIRTUAL_DISPLAY_FLAG_PUBLIC
+            (1 shl 3) or  // VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            (1 shl 6) or  // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
             (1 shl 10) or // VIRTUAL_DISPLAY_FLAG_TRUSTED
-            (1 shl 11)   // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
+            (1 shl 11) or // VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+            (1 shl 12)    // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
 
         val flagsUntrusted =
-            (1 shl 0) or // VIRTUAL_DISPLAY_FLAG_PUBLIC
-            (1 shl 3) or // VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            (1 shl 6) or // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
-            (1 shl 9)    // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
+            (1 shl 0) or  // VIRTUAL_DISPLAY_FLAG_PUBLIC
+            (1 shl 3) or  // VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            (1 shl 6)     // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
 
         val dm = getDisplayManager()
         if (dm == null) {

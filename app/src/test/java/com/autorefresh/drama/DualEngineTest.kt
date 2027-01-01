@@ -122,4 +122,41 @@ class DualEngineTest {
         val advice = DeviceCapabilityAdvisor.generateAdvice(missingBothReport)
         assertTrue(advice.any { it.action == SystemSettingsAction.OPEN_ACCESSIBILITY_SETTINGS })
     }
+
+    @Test
+    fun stateMachineNormalizesShortenedAppBrandComponent() {
+        val sm = com.autorefresh.drama.engine.DramaWatchStateMachine()
+        sm.start(1000L)
+        val action = sm.onTick(
+            com.autorefresh.drama.engine.MachineInput(
+                nowMs = 2000L,
+                observation = com.autorefresh.drama.vision.FrameObservation(hasDramaUi = true),
+                currentFocus = "com.tencent.mm/com.tencent.mm.plugin.appbrand.ui.AppBrandUI00",
+                baselineFocus = "com.tencent.mm/.plugin.appbrand.ui.AppBrandUI00",
+                frameStatic = false,
+                isBackgroundMode = true
+            )
+        )
+        assertTrue(action is com.autorefresh.drama.engine.MachineAction.None)
+    }
+
+    @Test
+    fun advisorMapsNoOverlayToOverlaySettings() {
+        val profile = DeviceProfileDetector.detectFromFields("Redmi", "Xiaomi", "23054RA19C", "15", 35, mapOf("ro.mi.os.version.name" to "OS2.0"))
+        val report = CapabilityReport(
+            deviceProfile = profile,
+            shizukuCheck = ProbeCheckResult("SHIZUKU", "Shizuku", CheckStatus.SKIPPED, "可选", "OPTIONAL_NOT_RUNNING"),
+            screenshotCheck = ProbeCheckResult("SCREENSHOT", "截屏", CheckStatus.PASS, "ok"),
+            touchInjectionCheck = ProbeCheckResult("TOUCH", "手势", CheckStatus.PASS, "ok"),
+            virtualDisplayCheck = ProbeCheckResult("VIRTUAL_DISPLAY", "虚拟屏", CheckStatus.SKIPPED, "可选"),
+            virtualDisplayTier = VirtualDisplayTier.UNTESTED,
+            systemFreeformSupported = true,
+            audioMuteCheck = ProbeCheckResult("AUDIO_MUTE", "静音", CheckStatus.SKIPPED, "可选"),
+            audioMuteStatus = AudioMuteStatus.SKIPPED,
+            keepAliveCheck = ProbeCheckResult("KEEP_ALIVE", "悬浮窗与后台保活", CheckStatus.FAIL, "尚未授予悬浮窗权限", "NO_OVERLAY"),
+            accessibilityCheck = ProbeCheckResult("ACCESSIBILITY", "无障碍", CheckStatus.PASS, "ok")
+        )
+        val advice = DeviceCapabilityAdvisor.generateAdvice(report)
+        assertTrue(advice.any { it.action == SystemSettingsAction.OPEN_OVERLAY_SETTINGS && it.actionLabel == "去开启悬浮窗" })
+    }
 }
